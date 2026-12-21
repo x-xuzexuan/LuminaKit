@@ -1,0 +1,70 @@
+name: LuminaKit M0-M1 CI (xcode-27)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  verify-and-build:
+    # Strictly pinned to xcode-27 per locked spec; never silently downgrade runner.
+    runs-on: xcode-27
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Zero-Audio Static Guard
+        run: bash scripts/check_zero_audio.sh
+
+      - name: Probe Xcode 27 & iOS SDK Version + Liquid Glass Headers
+        run: bash scripts/probe_sdk_headers.sh
+
+      - name: Run Pure-Swift Core Unit Tests (macOS)
+        run: swift test --parallel
+
+      - name: Build LuminaKit Dynamic Library (iOS arm64, unsigned)
+        run: |
+          xcodebuild \
+            -scheme LuminaKit \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -derivedDataPath .build-ios \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Ensure XcodeGen and Build LuminaMotionDemo.app (iOS arm64, unsigned)
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          (cd Demo/LuminaMotionDemo && xcodegen generate)
+          xcodebuild \
+            -project Demo/LuminaMotionDemo/LuminaMotionDemo.xcodeproj \
+            -scheme LuminaMotionDemo \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -derivedDataPath .build-demo \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package .dylib, .bundle, and unsigned .ipa
+        run: bash scripts/package_m0.sh
+
+      - name: Upload M0/M1 Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuminaKit-M0-ios-arm64
+          path: dist/
+          retention-days: 14

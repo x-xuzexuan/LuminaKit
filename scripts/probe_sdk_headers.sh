@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mkdir -p dist
+REPORT="dist/sdk-probe-report.txt"
+: > "$REPORT"
+
+log() {
+  echo "$@" | tee -a "$REPORT"
+}
+
+log "=== Host macOS & Xcode Version ==="
+sw_vers | tee -a "$REPORT"
+xcodebuild -version | tee -a "$REPORT"
+
+log ""
+log "=== iOS SDK Version (xcrun) ==="
+SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
+SDK_BUILD=$(xcrun --sdk iphoneos --show-sdk-build-version)
+SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+log "iphoneos SDK version: $SDK_VER"
+log "iphoneos SDK build:   $SDK_BUILD"
+log "iphoneos SDK path:    $SDK_PATH"
+
+log ""
+log "=== Installed SDKs (xcodebuild -showsdks -json) ==="
+xcodebuild -showsdks -json > dist/sdks.json
+cat dist/sdks.json | tee -a "$REPORT"
+
+log ""
+log "=== UIKit Liquid Glass Header Probe ==="
+UIKIT_HEADERS="$SDK_PATH/System/Library/Frameworks/UIKit.framework/Headers"
+if [ -d "$UIKIT_HEADERS" ]; then
+  grep -rnE "UIGlassEffect|UIGlassContainerEffect|glassButtonConfiguration|prominentGlassButtonConfiguration|clearGlassButtonConfiguration|UICornerConfiguration|isInteractive" "$UIKIT_HEADERS" | head -n 120 | tee -a "$REPORT" || true
+else
+  log "WARNING: UIKit headers not found at $UIKIT_HEADERS"
+fi
+
+log ""
+log "=== SwiftUI / UIKit SwiftInterface Liquid Glass Probe ==="
+for MOD in UIKit SwiftUI; do
+  MOD_DIR="$SDK_PATH/System/Library/Frameworks/${MOD}.framework/Modules/${MOD}.swiftmodule"
+  if [ -d "$MOD_DIR" ]; then
+    log "--- ${MOD}.swiftinterface matches ---"
+    grep -rnE "UIGlassEffect|UIGlassContainerEffect|func glass\(|func prominentGlass\(|func clearGlass\(|GlassEffectContainer|func glassEffect\(|glassProminent" "$MOD_DIR" | head -n 120 | tee -a "$REPORT" || true
+  fi
+done
+
+log ""
+log "=== Probe Complete ==="

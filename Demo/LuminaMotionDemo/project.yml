@@ -1,0 +1,33 @@
+name: LuminaMotionDemo
+options:
+  bundleIdPrefix: com.luminakit
+  deploymentTarget:
+    iOS: "26.0"
+packages:
+  LuminaKit:
+    path: ../..
+targets:
+  LuminaMotionDemo:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Sources
+      - path: ../../Resources/LuminaKitResources.bundle
+        buildPhase: resources
+    dependencies:
+      - package: LuminaKit
+        product: LuminaCore
+    settings:
+      base:
+        INFOPLIST_FILE: Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.luminakit.motiondemo
+        PRODUCT_NAME: LuminaMotionDemo
+        SWIFT_VERSION: "6.0"
+        ARCHS: arm64
+        ONLY_ACTIVE_ARCH: NO
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"

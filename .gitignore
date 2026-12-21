@@ -1,0 +1,11 @@
+.DS_Store
+.build/
+.build-ios/
+.build-demo/
+.swiftpm/
+dist/
+Demo/LuminaMotionDemo/LuminaMotionDemo.xcodeproj/
+*.xcworkspace/xcuserdata/
+*.xcuserdatad/
+*.ipa
+*.dylib
