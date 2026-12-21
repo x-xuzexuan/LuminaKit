@@ -15,11 +15,12 @@ final class M2HostAndSettingsTests: XCTestCase {
             "SFSafariViewController",
             "LuminaSettingsViewController",
             "AWELoginViewController",
+            "OAuthAuthorizeController",
             "VerificationCaptchaController",
             "PaymentCashierViewController",
             "OrderConfirmSheetController",
             "LiveBroadcastRoomViewController",
-            "CameraRecordCaptureController",
+            "CameraRecordController",
             "QRCodeScannerViewController",
         ]
         for cls in sensitiveClasses {

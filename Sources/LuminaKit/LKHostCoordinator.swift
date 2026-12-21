@@ -245,7 +245,7 @@ public final class LKHostCoordinator {
         // Hide on any sensitive/camera/live/payment screen.
         if let leafVC {
             let cls = NSStringFromClass(type(of: leafVC)).lowercased()
-            let blocked = ["alert", "login", "auth", "verify", "pay", "checkout", "live", "camera", "record", "shoot", "scan", "phpicker", "safari"]
+            let blocked = ["alert", "login", "oauth", "authenticate", "authorization", "verify", "pay", "checkout", "liveroom", "livebroadcast", "camera", "videorecord", "shoot", "scanner", "qrcode", "phpicker", "safari"]
             if blocked.contains(where: { cls.contains($0) }) {
                 return false
             }
