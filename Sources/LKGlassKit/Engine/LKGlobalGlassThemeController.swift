@@ -35,10 +35,14 @@ public struct LKResolvedGlassOptics: Equatable, Sendable {
 }
 
 /// Maps the single global transparency value (`1.0` = 100% pure clear refraction, `0.0` = 0% clear / 100% tinted)
-/// smoothly across iOS 27's native `.clear` and `.regular` Liquid Glass styles without muddy mid-zone washout.
+/// along ONE strictly continuous, monotonic perceptual curve (`pow(density, 1.30)`) over a single
+/// native `UIGlassEffect(style: .clear)` substrate.
+///
+/// Why a single substrate: switching `UIGlassEffect(.clear)` <-> `UIGlassEffect(.regular)` mid-slider
+/// creates a harsh optical cliff (~55% <-> 54%) and forces a GPU shader rebuild. Keeping `.clear` constant
+/// with a smooth monotonic tint curve preserves live edge refraction at every point with zero step jumps.
 public enum LKGlobalGlassMaterialCurve {
-    /// Threshold of `tintDensity` where native substrate transitions from `.clear` -> `.regular`.
-    public static let regularStyleThreshold: Double = 0.45
+    public static let perceptualGamma: Double = 1.30
 
     public static func resolve(
         transparency: Double,
@@ -47,7 +51,7 @@ public enum LKGlobalGlassMaterialCurve {
     ) -> LKResolvedGlassOptics {
         let clampedTrans = min(max(transparency, 0.0), 1.0)
         let density = min(max(1.0 - clampedTrans, 0.0), 1.0)
-        let useClear = density < regularStyleThreshold
+        let shaped = pow(density, perceptualGamma)
 
         let tier1Alpha: Double
         let tier2Alpha: Double
@@ -57,24 +61,17 @@ public enum LKGlobalGlassMaterialCurve {
             tier1Alpha = isDark ? 0.82 : 0.86
             tier2Alpha = isDark ? 0.84 : 0.88
             buttonAlpha = isDark ? 0.84 : 0.88
-        } else if useClear {
-            // Pure crystal zone (56%...100% transparency): keep `.clear` glass with zero or ultra-subtle tint.
-            let subU = density / regularStyleThreshold // 0...1
-            tier1Alpha = density <= 0.03 ? 0.0 : (isDark ? 0.16 : 0.14) * subU
-            tier2Alpha = (isDark ? 0.10 : 0.12) + 0.18 * subU
-            buttonAlpha = density <= 0.05 ? 0.0 : (isDark ? 0.14 : 0.12) * subU
         } else {
-            // Rich tinted zone (0%...55% transparency): native `.regular` substrate + progressive contrast tint.
-            let subU = (density - regularStyleThreshold) / (1.0 - regularStyleThreshold) // 0...1
-            tier1Alpha = (isDark ? 0.06 : 0.05) + (isDark ? 0.52 : 0.50) * subU
-            tier2Alpha = (isDark ? 0.30 : 0.32) + (isDark ? 0.44 : 0.42) * subU
-            buttonAlpha = (isDark ? 0.05 : 0.04) + (isDark ? 0.40 : 0.38) * subU
+            // Single C1-smooth monotonic curve across the entire 0%...100% range (max delta ~0.009 per 1% step).
+            tier1Alpha = density <= 0.01 ? 0.0 : (isDark ? 0.74 : 0.72) * shaped
+            tier2Alpha = (isDark ? 0.10 : 0.12) + (isDark ? 0.68 : 0.66) * shaped
+            buttonAlpha = density <= 0.01 ? 0.0 : (isDark ? 0.56 : 0.54) * shaped
         }
 
         return LKResolvedGlassOptics(
             transparency: clampedTrans,
             tintDensity: density,
-            useClearGlassStyle: useClear,
+            useClearGlassStyle: true,
             tier1TintAlpha: tier1Alpha,
             tier2TintAlpha: tier2Alpha,
             buttonTintAlpha: buttonAlpha

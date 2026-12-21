@@ -137,7 +137,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         statusTitleLabel.font = .systemFont(ofSize: 17.5, weight: .bold)
-        statusTitleLabel.text = "LuminaMotionDemo · \(LuminaVersion.semanticVersion) (M1.4)"
+        statusTitleLabel.text = "LuminaMotionDemo · \(LuminaVersion.semanticVersion) (M1.5)"
 
         statusDetailLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
         statusDetailLabel.numberOfLines = 0

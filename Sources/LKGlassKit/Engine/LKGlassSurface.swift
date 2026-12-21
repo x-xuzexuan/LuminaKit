@@ -286,10 +286,10 @@ public final class LKGlassSurface: UIView {
                 visualEffectView.effect = glassEffect
                 appliedNativeStyle = effectiveStyleVariant
             }
-            // Preview alpha slightly attenuated so overlay approximates native tinted Liquid Glass cleanly.
-            let previewAlpha = optics.tier1TintAlpha * 0.82
+            // Match committed tint alpha 1:1 so finger-up commit to native `UIGlassEffect.tintColor` has zero visual pop.
+            let previewAlpha = optics.tier1TintAlpha
             tintOverlayView.backgroundColor = previewAlpha > 0.004
-                ? (isDark ? UIColor(white: 0.09, alpha: previewAlpha) : UIColor(white: 0.98, alpha: previewAlpha))
+                ? (isDark ? UIColor(white: 0.10, alpha: previewAlpha) : UIColor(white: 0.98, alpha: previewAlpha))
                 : .clear
             // Mark cache dirty so finger-up commit cleanly upgrades to true native `UIGlassEffect.tintColor`.
             appliedEffectKey = nil

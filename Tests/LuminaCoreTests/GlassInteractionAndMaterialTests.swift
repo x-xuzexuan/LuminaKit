@@ -174,24 +174,32 @@ final class GlassInteractionAndMaterialTests: XCTestCase {
         XCTAssertEqual(crystal.tier1TintAlpha, 0.0, accuracy: 0.0001)
         XCTAssertEqual(crystal.buttonTintAlpha, 0.0, accuracy: 0.0001)
 
-        // 75% transparency -> still `.clear` with subtle readability tint.
-        let airy = LKGlobalGlassMaterialCurve.resolve(transparency: 0.75, isDark: false)
-        XCTAssertTrue(airy.useClearGlassStyle)
-        XCTAssertGreaterThan(airy.tier1TintAlpha, 0.0)
-        XCTAssertLessThan(airy.tier1TintAlpha, 0.16)
+        // Strict C0 continuity & zero substrate cliff across EVERY 1% step from 100% down to 0% (including 55% -> 54%).
+        for isDark in [false, true] {
+            var previous = LKGlobalGlassMaterialCurve.resolve(transparency: 1.0, isDark: isDark)
+            for pct in stride(from: 99, through: 0, by: -1) {
+                let current = LKGlobalGlassMaterialCurve.resolve(transparency: Double(pct) / 100.0, isDark: isDark)
+                XCTAssertTrue(current.useClearGlassStyle, "Substrate must stay continuous at \(pct)%")
+                XCTAssertGreaterThanOrEqual(current.tier1TintAlpha, previous.tier1TintAlpha)
+                XCTAssertLessThanOrEqual(
+                    current.tier1TintAlpha - previous.tier1TintAlpha,
+                    0.015,
+                    "Discontinuity detected at \(pct + 1)% -> \(pct)%"
+                )
+                XCTAssertGreaterThanOrEqual(current.tier2TintAlpha, previous.tier2TintAlpha)
+                XCTAssertLessThanOrEqual(current.tier2TintAlpha - previous.tier2TintAlpha, 0.015)
+                XCTAssertGreaterThanOrEqual(current.buttonTintAlpha, previous.buttonTintAlpha)
+                XCTAssertLessThanOrEqual(current.buttonTintAlpha - previous.buttonTintAlpha, 0.015)
+                previous = current
+            }
+            XCTAssertGreaterThan(previous.tier1TintAlpha, 0.65)
+            XCTAssertGreaterThan(previous.buttonTintAlpha, 0.45)
+        }
 
-        // 40% & 0% transparency -> `.regular` tinted glass with monotonically rising contrast.
-        let balanced = LKGlobalGlassMaterialCurve.resolve(transparency: 0.40, isDark: false)
-        let maxTinted = LKGlobalGlassMaterialCurve.resolve(transparency: 0.0, isDark: false)
-        XCTAssertFalse(balanced.useClearGlassStyle)
-        XCTAssertFalse(maxTinted.useClearGlassStyle)
-        XCTAssertGreaterThan(maxTinted.tier1TintAlpha, balanced.tier1TintAlpha)
-        XCTAssertGreaterThan(maxTinted.buttonTintAlpha, balanced.buttonTintAlpha)
-
-        // Chat bubbles MUST remain WCAG >= 4.5:1 across BOTH 100% clear AND 0% tinted extremes!
+        // Chat bubbles MUST remain WCAG >= 4.5:1 across BOTH 100% clear AND 0% tinted extremes (including 55%/54%)!
         let brightBackdrop = RGBColor(r: 0.96, g: 0.89, b: 0.42)
         let darkBackdrop = RGBColor(r: 0.10, g: 0.12, b: 0.18)
-        for globalTrans in [1.0, 0.90, 0.50, 0.0] {
+        for globalTrans in [1.0, 0.90, 0.55, 0.54, 0.50, 0.0] {
             for backdrop in [brightBackdrop, darkBackdrop] {
                 for dir in [LKMessageDirection.incoming, .outgoing] {
                     let lightBubble = LKChatMaterialTokens.bubbleStyle(

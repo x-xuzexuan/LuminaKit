@@ -380,13 +380,9 @@ public final class LKLiquidGlassOpacityControlView: UIView {
 
         let transPct = settings.transparencyPercent
         let tintPct = settings.tintDensityPercent
-        let styleTag = LKGlobalGlassMaterialCurve.resolve(
-            transparency: settings.transparency,
-            isDark: traitCollection.userInterfaceStyle == .dark
-        ).useClearGlassStyle ? ".clear" : ".regular"
 
         valueBadgeLabel.text = "透明度 \(transPct)%"
-        tierLabel.text = "\(settings.tierDescription) · 色调浓度 \(tintPct)% (\(styleTag))"
+        tierLabel.text = "\(settings.tierDescription) · 色调浓度 \(tintPct)%"
         previewNumericTag.text = "\(transPct)%"
 
         if let matchingIdx = presetValues.firstIndex(where: { Int(($0 * 100.0).rounded()) == transPct }) {
