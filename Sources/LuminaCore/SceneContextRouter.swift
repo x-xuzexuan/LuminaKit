@@ -1,11 +1,14 @@
 import Foundation
 
-/// Explicit 5-Scope router isolating Home, Messages, Chat Room, Self Profile, and passthrough scenes.
+/// Explicit 6-Scope router isolating Home, Messages, Chat Room, Self Profile, Others' Profile, and passthrough scenes.
+/// Allows custom user wallpapers across Home, Messages, Chat Room, Self Profile, AND Others' Profile,
+/// while keeping Self Profile chrome customization strictly isolated from Others' Profile.
 public enum SceneScope: String, Codable, Equatable, CaseIterable, Sendable {
     case homeFeed
     case messages
     case chatRoom
     case profileSelf
+    case profileOther
     case other
 }
 

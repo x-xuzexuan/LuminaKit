@@ -13,8 +13,9 @@ public enum LKDMNotificationAnimPhase: Equatable, Sendable {
 
 /// Interruptible 3-state Liquid Glass morph animator for the floating DM notification banner:
 /// 1. Fluid Pop-In: tiny glowing squircle orb emerges below Dynamic Island, glides along a curved arc down-left
-///    while scaling to full avatar size as the glass droplet expands bidirectionally (left + right + down).
-/// 2. Same-Conversation Refresh: rapid reverse collapse (~0.15s) -> coalesce swap -> full re-bloom (~0.54s).
+///    while scaling to full avatar size as the glass droplet expands bidirectionally with genuine physical
+///    underdamped spring overshoot & elastic rebound (NO artificial 1.015 clamp, NO per-frame UIGlassEffect rebuild).
+/// 2. Same-Conversation Refresh: rapid reverse collapse (~0.15s) -> coalesce swap -> full re-bloom (~0.56s).
 /// 3. Auto / Swipe-Up Dismiss: faster reverse collapse (~0.20s) back into Dynamic Island with zero leftover layers.
 /// Strictly zero audio.
 @MainActor
@@ -22,14 +23,13 @@ public final class LKDMNotificationMorphAnimator: NSObject {
     public private(set) var phase: LKDMNotificationAnimPhase = .hidden
     private nonisolated(unsafe) var displayLink: CADisplayLink?
     private var animStartTime: CFTimeInterval = 0
-    private var animDuration: CFTimeInterval = 0.55
+    private var animDuration: CFTimeInterval = 0.58
     private var animKind: ActiveAnimKind = .none
     private var onAnimationFinished: (() -> Void)?
 
     private weak var containerView: UIView?
     private weak var cardView: LKDMNotificationCardView?
     private var flyingOrbView: LKProceduralAvatarView?
-    private var tier: LKGlassInteractionTier = .nativeTier1
     private var tuning: MotionTuningParameters = .m1InitialDefaults
     private var reduceMotion: Bool = false
 
@@ -39,7 +39,7 @@ public final class LKDMNotificationMorphAnimator: NSObject {
     private var startCardFrame: CGRect = .zero
     private var finalAvatarCenter: CGPoint = .zero
     private var startOrbCenter: CGPoint = .zero
-    private var startOrbSize: CGFloat = 16.0
+    private var startOrbSize: CGFloat = 14.0
 
     private enum ActiveAnimKind {
         case none
@@ -68,13 +68,12 @@ public final class LKDMNotificationMorphAnimator: NSObject {
 
     public func targetBannerFrame(in container: UIView, safeAreaTop: CGFloat, tuning: MotionTuningParameters) -> CGRect {
         let width = max(240, container.bounds.width - CGFloat(tuning.bannerHorizontalInset * 2.0))
-        let height = CGFloat(min(max(76.0, tuning.bannerMinHeight), tuning.bannerMaxHeight))
+        let height = CGFloat(min(max(80.0, tuning.bannerMinHeight), tuning.bannerMaxHeight))
         let y = max(safeAreaTop, 44.0) + CGFloat(tuning.bannerTopGapBelowSafeArea)
         return CGRect(x: CGFloat(tuning.bannerHorizontalInset), y: y, width: width, height: height)
     }
 
     public func dynamicIslandSproutOrigin(in container: UIView, safeAreaTop: CGFloat) -> CGPoint {
-        // Below Dynamic Island, slightly left of center as observed in the notification reference video.
         let x = container.bounds.width * 0.34
         let y = max(safeAreaTop - 6.0, 38.0)
         return CGPoint(x: x, y: y)
@@ -89,11 +88,11 @@ public final class LKDMNotificationMorphAnimator: NSObject {
         reduceMotion: Bool,
         completion: (() -> Void)? = nil
     ) {
+        _ = tier
         stopCurrentLoop()
         self.containerView = container
         self.cardView = card
         self.tuning = tuning.clamped()
-        self.tier = tier
         self.reduceMotion = reduceMotion || UIAccessibility.isReduceMotionEnabled
         self.onAnimationFinished = completion
 
@@ -113,7 +112,7 @@ public final class LKDMNotificationMorphAnimator: NSObject {
             card.alpha = 0.0
             card.avatarView.alpha = 1.0
             card.textContainerView.alpha = 1.0
-            card.updateCornerRadius(CGFloat(self.tuning.bannerCornerRadius), tier: tier)
+            card.updateAnimatedCornerRadius(CGFloat(self.tuning.bannerCornerRadius))
             phase = .poppingIn(progress: 0.0)
             UIView.animate(
                 withDuration: 0.22,
@@ -132,17 +131,17 @@ public final class LKDMNotificationMorphAnimator: NSObject {
 
         // Initial small glass droplet centered around P0.
         startCardFrame = CGRect(
-            x: sproutOrigin.x - 20.0,
+            x: sproutOrigin.x - 22.0,
             y: sproutOrigin.y - 16.0,
-            width: 40.0,
+            width: 44.0,
             height: 32.0
         )
         card.frame = startCardFrame
         card.alpha = 0.0
-        card.avatarView.alpha = 0.0 // Hidden while flying orb travels along arc, then handoff at settle.
+        card.avatarView.alpha = 0.0
         card.textContainerView.alpha = 0.0
         card.textContainerView.transform = CGAffineTransform(translationX: -10, y: 0).scaledBy(x: 0.94, y: 0.96)
-        card.updateCornerRadius(16.0, tier: tier)
+        card.updateAnimatedCornerRadius(CGFloat(self.tuning.bannerCornerRadius))
 
         // Sprouting glowing squircle orb at P0.
         let orb = ensureFlyingOrb(in: container, matching: card)
@@ -173,11 +172,11 @@ public final class LKDMNotificationMorphAnimator: NSObject {
         reduceMotion: Bool,
         completion: (() -> Void)? = nil
     ) {
+        _ = tier
         stopCurrentLoop()
         self.containerView = container
         self.cardView = card
         self.tuning = tuning.clamped()
-        self.tier = tier
         self.reduceMotion = reduceMotion || UIAccessibility.isReduceMotionEnabled
         self.onAnimationFinished = completion
 
@@ -239,7 +238,7 @@ public final class LKDMNotificationMorphAnimator: NSObject {
         phase = .hidden
     }
 
-    // MARK: - DisplayLink Frame Stepping (60/120Hz ProMotion Fluid Interpolation)
+    // MARK: - DisplayLink Frame Stepping (60/120Hz ProMotion Fluid Spring)
 
     private func startDisplayLink() {
         let link = CADisplayLink(target: self, selector: #selector(handleFrame(_:)))
@@ -300,40 +299,47 @@ public final class LKDMNotificationMorphAnimator: NSObject {
     }
 
     private func stepPopIn(rawT: Double, card: LKDMNotificationCardView) {
-        // Lightly damped analytic spring curve: rapid expansion in first ~0.25s, micro-overshoot <= 1.5%, crisp settle.
-        let springU = Self.fluidSpringProgress(t: rawT)
-        let clampedU = min(max(springU, 0.0), 1.015)
+        // Genuine underdamped harmonic spring: ~5.5% elastic overshoot & crisp liquid settle at default damping 0.68.
+        let springU = Self.underdampedSpring(t: rawT, damping: tuning.popInSpringDamping)
+        let overshootDelta = max(0.0, springU - 1.0)
         let monotoneU = Self.easeOutQuint(t: rawT)
 
-        // Bidirectional glass expansion from P0 droplet -> full near-edge-to-edge banner.
-        let currentFrame = Self.lerpRect(from: startCardFrame, to: finalCardFrame, t: clampedU)
+        // Bidirectional glass expansion from P0 droplet -> full banner WITH real vertical/scale elastic bounce!
+        let baseFrame = Self.lerpRect(from: startCardFrame, to: finalCardFrame, t: min(max(springU, 0.0), 1.14))
+        // Subtle tactile liquid drop-and-rebound on Y and width/height proportional to spring overshoot.
+        let bounceOffsetY = CGFloat(overshootDelta * 46.0)
+        let bounceExpandX = CGFloat(overshootDelta * 26.0)
+        let bounceExpandY = CGFloat(overshootDelta * 34.0)
+        let currentFrame = CGRect(
+            x: baseFrame.origin.x - bounceExpandX * 0.5,
+            y: baseFrame.origin.y + bounceOffsetY,
+            width: max(20, baseFrame.size.width + bounceExpandX),
+            height: max(20, baseFrame.size.height + bounceExpandY)
+        )
         card.frame = currentFrame
-        card.alpha = CGFloat(min(1.0, rawT / 0.16))
+        card.alpha = CGFloat(min(1.0, rawT / 0.14))
 
-        let radius = Self.lerp(16.0, tuning.bannerCornerRadius, min(1.0, monotoneU))
-        card.updateCornerRadius(CGFloat(radius), tier: tier)
-
-        // Text fades & sharpens progressively once glass opens past ~20%.
-        let textT = min(max((rawT - 0.18) / 0.58, 0.0), 1.0)
+        // Text fades & sharpens progressively once glass opens past ~18%.
+        let textT = min(max((rawT - 0.18) / 0.56, 0.0), 1.0)
         let textEase = Self.easeOutCubic(t: textT)
         card.textContainerView.alpha = CGFloat(textEase)
         let dx = CGFloat((1.0 - textEase) * -8.0)
         let sx = CGFloat(0.95 + 0.05 * textEase)
         card.textContainerView.transform = CGAffineTransform(translationX: dx, y: 0).scaledBy(x: sx, y: 1.0)
 
-        // Quadratic Bézier arc for sprouting avatar orb: P0 -> curved control point -> final avatar slot.
+        // Quadratic Bézier arc for sprouting avatar orb synchronized with the banner's elastic rebound!
         if let orb = flyingOrbView {
+            let liveFinalAvatarCenter = CGPoint(x: currentFrame.minX + 14.0 + 23.0, y: currentFrame.midY)
             let control = CGPoint(
-                x: min(startOrbCenter.x, finalAvatarCenter.x) - 24.0,
-                y: (startOrbCenter.y + finalAvatarCenter.y) * 0.5 + 16.0
+                x: min(startOrbCenter.x, liveFinalAvatarCenter.x) - 24.0,
+                y: (startOrbCenter.y + liveFinalAvatarCenter.y) * 0.5 + 16.0
             )
             let arcT = min(1.0, monotoneU)
-            let pos = Self.quadraticBezier(p0: startOrbCenter, p1: control, p2: finalAvatarCenter, t: arcT)
-            let size = CGFloat(Self.lerp(Double(startOrbSize), tuning.avatarFinalSize, clampedU))
+            let pos = Self.quadraticBezier(p0: startOrbCenter, p1: control, p2: liveFinalAvatarCenter, t: arcT)
+            let size = CGFloat(Self.lerp(Double(startOrbSize), tuning.avatarFinalSize, min(max(springU, 0.0), 1.12)))
             orb.bounds = CGRect(x: 0, y: 0, width: max(10, size), height: max(10, size))
             orb.center = pos
-            orb.alpha = CGFloat(min(1.0, 0.25 + 0.75 * (rawT / 0.28)))
-            // Soft glow dissipates as orb stabilizes inside the glass card.
+            orb.alpha = CGFloat(min(1.0, 0.25 + 0.75 * (rawT / 0.24)))
             orb.layer.shadowOpacity = Float(max(0.0, 0.72 * (1.0 - textEase)))
             orb.layer.shadowRadius = CGFloat(max(0.0, 10.0 * (1.0 - textEase)))
         }
@@ -347,7 +353,7 @@ public final class LKDMNotificationMorphAnimator: NSObject {
             card.avatarView.alpha = 1.0
             card.textContainerView.alpha = 1.0
             card.textContainerView.transform = .identity
-            card.updateCornerRadius(CGFloat(tuning.bannerCornerRadius), tier: tier)
+            card.updateAnimatedCornerRadius(CGFloat(tuning.bannerCornerRadius))
             removeFlyingOrb()
             phase = .settled
             let callback = onAnimationFinished
@@ -361,15 +367,11 @@ public final class LKDMNotificationMorphAnimator: NSObject {
         let currentFrame = Self.lerpRect(from: startCardFrame, to: finalCardFrame, t: ease)
         card.frame = currentFrame
 
-        // Text vanishes quickly in the first half of collapse.
         let textAlpha = max(0.0, 1.0 - (rawT / 0.45))
         card.textContainerView.alpha = CGFloat(textAlpha)
 
-        // Card shrinks and fades out as it reaches Dynamic Island P0.
         let cardAlpha = max(0.0, 1.0 - max(0.0, (rawT - 0.55) / 0.45))
         card.alpha = CGFloat(cardAlpha)
-        let radius = Self.lerp(tuning.bannerCornerRadius, 14.0, ease)
-        card.updateCornerRadius(CGFloat(radius), tier: tier)
 
         if let orb = flyingOrbView {
             let control = CGPoint(
@@ -400,16 +402,24 @@ public final class LKDMNotificationMorphAnimator: NSObject {
         }
     }
 
-    // MARK: - Math Helpers
+    // MARK: - Analytic Underdamped Harmonic Spring Physics
 
-    private static func fluidSpringProgress(t: Double) -> Double {
+    public static func underdampedSpring(t: Double, damping: Double) -> Double {
         if t <= 0 { return 0 }
         if t >= 1 { return 1 }
-        // Fast initial acceleration + tiny <=1.4% settle overshoot (damping ~0.82).
-        let decay = exp(-6.2 * t)
-        let wave = cos(6.8 * t) + 0.35 * sin(6.8 * t)
-        let raw = 1.0 - decay * wave
-        return min(max(raw, 0.0), 1.015)
+        let zeta = min(max(damping, 0.50), 0.92)
+        // Natural angular frequency chosen so response crosses 1.0 swiftly (~0.24s) and settles smoothly by t=1.0.
+        let omegaN = 5.4 / zeta
+        let sqrtTerm = sqrt(max(0.0001, 1.0 - zeta * zeta))
+        let omegaD = omegaN * sqrtTerm
+        let decay = exp(-zeta * omegaN * t)
+        let raw = 1.0 - decay * (cos(omegaD * t) + (zeta / sqrtTerm) * sin(omegaD * t))
+        // Smooth blend at final 8% so endpoints meet 1.0 with zero snap discontinuity.
+        if t > 0.92 {
+            let tail = (t - 0.92) / 0.08
+            return raw * (1.0 - tail) + 1.0 * tail
+        }
+        return raw
     }
 
     private static func easeOutQuint(t: Double) -> Double {

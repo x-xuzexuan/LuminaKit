@@ -329,17 +329,15 @@ public final class MockFloatingChatViewController: UIViewController, UITableView
 
         chromeSurface.configure(
             shape: .rounded(CGFloat(LKDesignTokens.floatingChatCornerRadius)),
-            style: .regular,
+            style: .clear,
             tier: tier,
             tintColor: isLight
-                ? UIColor(white: 1.0, alpha: 0.26)
-                : UIColor(white: 0.06, alpha: 0.44),
+                ? UIColor(white: 1.0, alpha: 0.14)
+                : UIColor(white: 0.06, alpha: 0.28),
             updateTint: true,
-            borderColor: isLight
-                ? UIColor.white.withAlphaComponent(0.72)
-                : UIColor.white.withAlphaComponent(0.20),
+            borderColor: nil,
             updateBorder: true,
-            shadowOpacity: 0.28
+            shadowOpacity: 0.24
         )
 
         titlePillSurface.configure(

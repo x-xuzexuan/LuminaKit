@@ -1,4 +1,5 @@
 import UIKit
+import LuminaCore
 
 public enum DemoBackdropPreset: Int, CaseIterable {
     case darkAurora = 0
@@ -13,34 +14,50 @@ public enum DemoBackdropPreset: Int, CaseIterable {
         }
     }
 
-    public var estimatedTopLuminance: Double {
+    public var estimatedZones: ZoneLuminanceSnapshot {
         switch self {
-        case .darkAurora: return 0.16
-        case .brightPainterly: return 0.84
-        case .splitContrast: return 0.78
-        }
-    }
-
-    public var estimatedCenterLuminance: Double {
-        switch self {
-        case .darkAurora: return 0.19
-        case .brightPainterly: return 0.82
-        case .splitContrast: return 0.30
+        case .darkAurora:
+            return ZoneLuminanceSnapshot(topChrome: 0.16, middleContent: 0.19, bottomDock: 0.18)
+        case .brightPainterly:
+            return ZoneLuminanceSnapshot(topChrome: 0.84, middleContent: 0.80, bottomDock: 0.34)
+        case .splitContrast:
+            return ZoneLuminanceSnapshot(topChrome: 0.56, middleContent: 0.42, bottomDock: 0.36)
         }
     }
 }
 
-/// 100% procedural colorful abstract canvas (zero bundled wallpapers or screenshots).
-/// Rich spatial color transitions make real-time iOS 27 Liquid Glass refraction immediately inspectable.
+/// Backdrop view supporting both 100% procedural colorful canvases AND user-picked photo wallpapers
+/// (`PHPickerViewController`) with real-time blur, darkening, and per-zone WCAG relative luminance sampling.
 @MainActor
 public final class DemoCanvasBackdropView: UIView {
     private let baseGradient = CAGradientLayer()
     private let orbLayers: [CAGradientLayer] = (0..<4).map { _ in CAGradientLayer() }
+    private let photoImageView = UIImageView()
+    private let blurEffectView = UIVisualEffectView(effect: UIBlurEffect(style: .regular))
+    private let dimmingOverlayView = UIView()
+
     private var preset: DemoBackdropPreset = .darkAurora
+    private var rawPhotoZones: ZoneLuminanceSnapshot?
+    private var blurStrength: Double = 0.0
+    private var dimmingStrength: Double = 0.0
+
+    public private(set) var hasCustomPhotoWallpaper: Bool = false
+
+    public var effectiveZones: ZoneLuminanceSnapshot {
+        let base = rawPhotoZones ?? preset.estimatedZones
+        // Applying black dimming scrim scales linear luminance by (1 - alpha).
+        let factor = max(0.0, 1.0 - dimmingStrength)
+        return ZoneLuminanceSnapshot(
+            topChrome: base.topChrome * factor,
+            middleContent: base.middleContent * factor,
+            bottomDock: base.bottomDock * factor
+        )
+    }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
+
         layer.addSublayer(baseGradient)
         for orb in orbLayers {
             orb.type = .radial
@@ -48,12 +65,59 @@ public final class DemoCanvasBackdropView: UIView {
             orb.endPoint = CGPoint(x: 1.0, y: 1.0)
             layer.addSublayer(orb)
         }
+
+        photoImageView.translatesAutoresizingMaskIntoConstraints = false
+        photoImageView.contentMode = .scaleAspectFill
+        photoImageView.clipsToBounds = true
+        photoImageView.isHidden = true
+        addSubview(photoImageView)
+
+        blurEffectView.translatesAutoresizingMaskIntoConstraints = false
+        blurEffectView.alpha = 0.0
+        blurEffectView.isUserInteractionEnabled = false
+        addSubview(blurEffectView)
+
+        dimmingOverlayView.translatesAutoresizingMaskIntoConstraints = false
+        dimmingOverlayView.backgroundColor = UIColor.black.withAlphaComponent(0.0)
+        dimmingOverlayView.isUserInteractionEnabled = false
+        addSubview(dimmingOverlayView)
+
+        for v in [photoImageView, blurEffectView, dimmingOverlayView] {
+            NSLayoutConstraint.activate([
+                v.topAnchor.constraint(equalTo: topAnchor),
+                v.leadingAnchor.constraint(equalTo: leadingAnchor),
+                v.trailingAnchor.constraint(equalTo: trailingAnchor),
+                v.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        }
+
         apply(preset: .darkAurora)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+
+    public func setCustomPhotoWallpaper(_ image: UIImage?) {
+        if let image {
+            photoImageView.image = image
+            photoImageView.isHidden = false
+            hasCustomPhotoWallpaper = true
+            rawPhotoZones = Self.sampleZones(from: image)
+        } else {
+            photoImageView.image = nil
+            photoImageView.isHidden = true
+            hasCustomPhotoWallpaper = false
+            rawPhotoZones = nil
+        }
+    }
+
+    public func updateBackdropAdjustments(blurStrength: Double, dimmingStrength: Double) {
+        self.blurStrength = min(max(blurStrength, 0.0), 1.0)
+        self.dimmingStrength = min(max(dimmingStrength, 0.0), 0.70)
+        blurEffectView.alpha = CGFloat(self.blurStrength)
+        dimmingOverlayView.backgroundColor = UIColor.black.withAlphaComponent(CGFloat(self.dimmingStrength))
     }
 
     public func apply(preset: DemoBackdropPreset) {
@@ -75,7 +139,6 @@ public final class DemoCanvasBackdropView: UIView {
             configureOrb(3, color: UIColor(red: 0.96, green: 0.62, blue: 0.28, alpha: 0.42))
 
         case .brightPainterly:
-            // High-luminance sunny gold + sky-blue painterly sweep (stress-tests bright wallpaper legibility).
             baseGradient.colors = [
                 UIColor(red: 0.99, green: 0.92, blue: 0.52, alpha: 1).cgColor,
                 UIColor(red: 0.98, green: 0.86, blue: 0.44, alpha: 1).cgColor,
@@ -90,7 +153,6 @@ public final class DemoCanvasBackdropView: UIView {
             configureOrb(3, color: UIColor(red: 0.14, green: 0.44, blue: 0.84, alpha: 0.60))
 
         case .splitContrast:
-            // Left dark / right bright gradient demonstrating real-time optical refraction across banner width.
             baseGradient.colors = [
                 UIColor(red: 0.10, green: 0.12, blue: 0.22, alpha: 1).cgColor,
                 UIColor(red: 0.42, green: 0.58, blue: 0.78, alpha: 1).cgColor,
@@ -127,5 +189,55 @@ public final class DemoCanvasBackdropView: UIView {
             orbLayers[idx].frame = frame
         }
         CATransaction.commit()
+    }
+
+    /// Downsamples the chosen wallpaper into an 18x36 RGBA8 grid to compute real per-zone WCAG luminance
+    /// (topChromeZone, middleContentZone, bottomDockZone) in <1ms on background/change only.
+    private static func sampleZones(from image: UIImage) -> ZoneLuminanceSnapshot {
+        guard let cgImage = image.cgImage else {
+            return ZoneLuminanceSnapshot.uniform(0.45)
+        }
+        let width = 18
+        let height = 36
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return ZoneLuminanceSnapshot.uniform(0.45)
+        }
+
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        func averageLuminance(rowRange: Range<Int>) -> Double {
+            var sum = 0.0
+            var count = 0
+            for y in rowRange {
+                for x in 0..<width {
+                    let offset = (y * width + x) * 4
+                    let r = Double(pixels[offset]) / 255.0
+                    let g = Double(pixels[offset + 1]) / 255.0
+                    let b = Double(pixels[offset + 2]) / 255.0
+                    sum += WCAGContrastChecker.relativeLuminance(r: r, g: g, b: b)
+                    count += 1
+                }
+            }
+            return count > 0 ? sum / Double(count) : 0.45
+        }
+
+        // CoreGraphics bitmap row 0 is top when drawn via CGContext with default UIImage orientation top-down
+        let topZone = averageLuminance(rowRange: 0..<10)
+        let midZone = averageLuminance(rowRange: 10..<26)
+        let botZone = averageLuminance(rowRange: 26..<36)
+        return ZoneLuminanceSnapshot(topChrome: topZone, middleContent: midZone, bottomDock: botZone)
     }
 }

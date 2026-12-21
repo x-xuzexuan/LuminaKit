@@ -20,6 +20,7 @@ public final class DMNotificationCoordinator: NSObject {
     private var showMessagePreview: Bool = true
     private var appearance: ResolvedInterfaceStyle = .dark
     private var backdropLuminance: Double = 0.25
+    private var glassStyle: LKGlassStyleVariant = .clear
     private var glassTier: LKGlassInteractionTier = LKGlassCapabilityProbe.currentTier()
     private var reduceMotionOverride: Bool = false
     private var panStartFrame: CGRect = .zero
@@ -46,12 +47,14 @@ public final class DMNotificationCoordinator: NSObject {
         mountMode: NotificationMountMode,
         samplingHealthy: Bool,
         forceTier2Fallback: Bool,
-        reduceMotionOverride: Bool
+        reduceMotionOverride: Bool,
+        glassStyle: LKGlassStyleVariant = .clear
     ) {
         self.appearance = appearance
         self.backdropLuminance = backdropLuminance
         self.showMessagePreview = showMessagePreview
         self.reduceMotionOverride = reduceMotionOverride
+        self.glassStyle = glassStyle
         queue.updateTuning(tuning)
         mountManager.configure(requestedMode: mountMode, samplingHealthy: samplingHealthy)
         self.glassTier = LKGlassCapabilityProbe.resolveTier(
@@ -64,6 +67,7 @@ public final class DMNotificationCoordinator: NSObject {
         cardView?.updateMaterialContrast(
             appearance: appearance,
             backdropLuminance: backdropLuminance,
+            glassStyle: glassStyle,
             tier: glassTier
         )
     }
@@ -173,6 +177,7 @@ public final class DMNotificationCoordinator: NSObject {
         }
         let card = LKDMNotificationCardView(
             cornerRadius: CGFloat(queue.tuning.bannerCornerRadius),
+            glassStyle: glassStyle,
             tier: glassTier
         )
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleCardTap))
@@ -194,6 +199,7 @@ public final class DMNotificationCoordinator: NSObject {
             appearance: appearance,
             backdropLuminance: backdropLuminance,
             cornerRadius: CGFloat(queue.tuning.bannerCornerRadius),
+            glassStyle: glassStyle,
             tier: glassTier
         )
         animator.animatePopIn(
@@ -231,6 +237,7 @@ public final class DMNotificationCoordinator: NSObject {
                     appearance: self.appearance,
                     backdropLuminance: self.backdropLuminance,
                     cornerRadius: CGFloat(self.queue.tuning.bannerCornerRadius),
+                    glassStyle: self.glassStyle,
                     tier: self.glassTier
                 )
                 var rebloomTuning = self.queue.tuning

@@ -102,8 +102,14 @@ public final class MotionTuningDrawerViewController: UIViewController {
             getter: { $0.popInDuration },
             setter: {
                 $0.popInDuration = $1
-                $0.sameConversationRebloomDuration = max(0.25, $1 - 0.01)
+                $0.sameConversationRebloomDuration = max(0.25, $1 - 0.02)
             }
+        )
+        addSliderRow(
+            title: "到达回弹弹性 (阻尼: 低更弹 / 高更稳)",
+            min: 0.50, max: 0.90, format: "%.2f",
+            getter: { $0.popInSpringDamping },
+            setter: { $0.popInSpringDamping = $1 }
         )
         addSliderRow(
             title: "同会话收缩时长",

@@ -54,8 +54,8 @@ final class LuminaCoreTests: XCTestCase {
 
     // MARK: - 2. 5-Scope Router & Appearance Manager
 
-    func testFiveScopeRouterIsolation() {
-        XCTAssertEqual(SceneScope.allCases, [.homeFeed, .messages, .chatRoom, .profileSelf, .other])
+    func testSixScopeRouterIsolation() {
+        XCTAssertEqual(SceneScope.allCases, [.homeFeed, .messages, .chatRoom, .profileSelf, .profileOther, .other])
         let router = SceneContextRouter()
         XCTAssertEqual(router.currentScope, .other)
         XCTAssertFalse(router.isViewingConversation("conv-A"))

@@ -1,20 +1,26 @@
 import UIKit
+import PhotosUI
 import LuminaCore
 import LKGlassKit
 import FloatingDMNotification
 import ChatRoomCanvas
 
-/// Standalone M1 Interactive Animation & Liquid Glass Verification Workbench.
-/// Covers every item in Spec v5.1 §5 M1 acceptance gate with zero host dependencies and zero audio.
+/// Standalone M1.1 Interactive Animation & Liquid Glass Verification Workbench.
+/// - Pure native iOS 27 Liquid Glass (`.clear` default + `.regular` comparison, zero inner wireframe)
+/// - Real underdamped spring arrival bounce (tunable damping)
+/// - Custom user photo wallpaper picker (`PHPickerViewController`) with real per-zone luminance sampling
+/// - Strictly aligned right-edge UISwitch rows (zero overflow) & window-level Dark/Light live switching.
+/// Zero host Douyin hooks and 100% Zero-Audio.
 @MainActor
-public final class MotionDemoRootViewController: UIViewController {
+public final class MotionDemoRootViewController: UIViewController, PHPickerViewControllerDelegate {
     private let backdropView = DemoCanvasBackdropView()
     private let scrollView = UIScrollView()
     private let contentStack = UIStackView()
     private let telemetryHUD = PerformanceTelemetryHUDView()
 
-    // Status labels
-    private let statusSurface = LKGlassSurface(shape: .rounded(22), style: .regular)
+    // Section cards (updated live when glass style or tier changes)
+    private var sectionSurfaces: [LKGlassSurface] = []
+    private let statusSurface = LKGlassSurface(shape: .rounded(22), style: .clear)
     private let statusTitleLabel = UILabel()
     private let statusDetailLabel = UILabel()
     private let queueStateLabel = UILabel()
@@ -24,6 +30,7 @@ public final class MotionDemoRootViewController: UIViewController {
     private var demoPillButtons: [LKGlassPillButton] = []
     private let unreadBadge = LKSolidRedBadge()
     private let tapCounterLabel = UILabel()
+    private let wallpaperInfoLabel = UILabel()
     private let accessibilityStatusLabel = UILabel()
 
     // Coordinators
@@ -38,10 +45,13 @@ public final class MotionDemoRootViewController: UIViewController {
     private var backdropPreset: DemoBackdropPreset = .darkAurora
     private var appearanceMode: AppearanceMode = .system
     private var mountMode: NotificationMountMode = .hostOverlay
+    private var glassStyle: LKGlassStyleVariant = .clear
     private var samplingHealthy: Bool = true
     private var forceTier2Buttons: Bool = false
     private var reduceMotionOverride: Bool = false
     private var showMessagePreview: Bool = true
+    private var wallpaperBlurStrength: Double = 0.0
+    private var wallpaperDimmingStrength: Double = 0.0
     private var tapCount: Int = 0
     private var sameConvCounter: Int = 1
     private var otherConvIndex: Int = 0
@@ -61,6 +71,7 @@ public final class MotionDemoRootViewController: UIViewController {
         buildEnvironmentSection()
         wireCoordinators()
         registerAccessibilityObservers()
+        loadSavedDemoWallpaperIfPresent()
         refreshAllEnvironment()
     }
 
@@ -98,11 +109,10 @@ public final class MotionDemoRootViewController: UIViewController {
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(contentStack)
         NSLayoutConstraint.activate([
-            // Leave room below Dynamic Island so notification banner has unobstructed visual space.
             contentStack.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: 96),
             contentStack.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor, constant: 16),
             contentStack.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor, constant: -16),
-            contentStack.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: -36),
+            contentStack.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: -44),
             contentStack.widthAnchor.constraint(equalTo: scrollView.widthAnchor, constant: -32),
         ])
 
@@ -118,13 +128,14 @@ public final class MotionDemoRootViewController: UIViewController {
     // MARK: - Section 0: Status Card
 
     private func buildStatusCard() {
+        sectionSurfaces.append(statusSurface)
         let stack = UIStackView()
         stack.axis = .vertical
         stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        statusTitleLabel.font = .systemFont(ofSize: 18, weight: .bold)
-        statusTitleLabel.text = "LuminaMotionDemo · \(LuminaVersion.semanticVersion) (M1)"
+        statusTitleLabel.font = .systemFont(ofSize: 17.5, weight: .bold)
+        statusTitleLabel.text = "LuminaMotionDemo · \(LuminaVersion.semanticVersion) (M1.1)"
 
         statusDetailLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
         statusDetailLabel.numberOfLines = 0
@@ -152,7 +163,7 @@ public final class MotionDemoRootViewController: UIViewController {
     private func buildNotificationControlsSection() {
         let (card, body) = makeSectionCard(
             title: "1. 悬浮私信通知形变 & 悬浮聊天窗",
-            subtitle: "点稳定通知卡 → 展开悬浮液态玻璃聊天窗（队列挂起）→ 顶栏下拉关闭并恢复队首。"
+            subtitle: "已去除原生玻璃四角叠加线框并补强物理欠阻尼到达回弹；点通知卡展开悬浮聊天窗，顶栏下拉关闭。"
         )
 
         let row1 = makeHorizontalRow([
@@ -165,7 +176,7 @@ public final class MotionDemoRootViewController: UIViewController {
         ])
 
         let row2 = makeHorizontalRow([
-            makeActionPill(title: "模拟不同会话到达", symbol: "tray.full.fill", prominence: .regular) { [weak self] in
+            makeActionPill(title: "不同会话队列", symbol: "tray.full.fill", prominence: .regular) { [weak self] in
                 self?.triggerDifferentConversationArrival()
             },
             makeActionPill(title: "触发收起", symbol: "arrow.up.to.line", prominence: .regular) { [weak self] in
@@ -205,7 +216,6 @@ public final class MotionDemoRootViewController: UIViewController {
         }, for: .valueChanged)
         body.addArrangedSubview(tierControl)
 
-        // Circle button showcase inside verified UIGlassContainerEffect wrapper
         let container = LKGlassContainerView(spacing: 12)
         container.translatesAutoresizingMaskIntoConstraints = false
         container.heightAnchor.constraint(equalToConstant: 52).isActive = true
@@ -218,7 +228,7 @@ public final class MotionDemoRootViewController: UIViewController {
 
         let symbols = ["chevron.backward", "magnifyingglass", "line.3.horizontal", "plus", "bell", "tshirt"]
         for symbol in symbols {
-            let btn = LKGlassCircleButton(symbolName: symbol, pointSize: 17, weight: .semibold, prominence: .regular)
+            let btn = LKGlassCircleButton(symbolName: symbol, pointSize: 17, weight: .semibold, prominence: .clear)
             btn.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
                 btn.widthAnchor.constraint(equalToConstant: 44),
@@ -249,27 +259,35 @@ public final class MotionDemoRootViewController: UIViewController {
         ])
         body.addArrangedSubview(container)
 
-        // Pill showcase
-        let pillRow = makeHorizontalRow([
+        // Two-column rows so capsule titles stay crisp single-line without awkward wrapping.
+        let pillRow1 = makeHorizontalRow([
             makePlaygroundPill(title: "添加好友", symbol: "person.badge.plus"),
             makePlaygroundPill(title: "全屏观看", symbol: "rectangle.expand.vertical"),
-            makePlaygroundPill(title: "功能", symbol: "square.grid.2x2"),
         ])
-        body.addArrangedSubview(pillRow)
+        let pillRow2 = makeHorizontalRow([
+            makePlaygroundPill(title: "新访客", symbol: "sparkles"),
+            makePlaygroundPill(title: "功能设置", symbol: "square.grid.2x2"),
+        ])
+        body.addArrangedSubview(pillRow1)
+        body.addArrangedSubview(pillRow2)
 
         let counterRow = UIStackView()
         counterRow.axis = .horizontal
         counterRow.alignment = .center
-        counterRow.distribution = .equalSpacing
+        counterRow.spacing = 8
 
-        tapCounterLabel.font = .monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold)
-        tapCounterLabel.text = "有效单次触发计数：0（防连点重复 & 拖出取消）"
+        tapCounterLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        tapCounterLabel.numberOfLines = 1
+        tapCounterLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tapCounterLabel.text = "有效单次触发计数：0（防连点 & 拖出取消）"
 
         let resetBtn = UIButton(type: .system)
         resetBtn.setTitle("归零", for: .normal)
+        resetBtn.setContentHuggingPriority(.required, for: .horizontal)
+        resetBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         resetBtn.addAction(UIAction { [weak self] _ in
             self?.tapCount = 0
-            self?.tapCounterLabel.text = "有效单次触发计数：0（防连点重复 & 拖出取消）"
+            self?.tapCounterLabel.text = "有效单次触发计数：0（防连点 & 拖出取消）"
         }, for: .touchUpInside)
 
         counterRow.addArrangedSubview(tapCounterLabel)
@@ -279,23 +297,60 @@ public final class MotionDemoRootViewController: UIViewController {
         contentStack.addArrangedSubview(card)
     }
 
-    // MARK: - Section 3: Environment, Mount & Accessibility Matrix
+    // MARK: - Section 3: Custom Photo Wallpaper, Liquid Glass Style, Mount & Accessibility Matrix
 
     private func buildEnvironmentSection() {
         let (card, body) = makeSectionCard(
-            title: "3. 背景、浅深模式、窗口挂载与无障碍矩阵",
-            subtitle: "验证亮/暗背景折射、浅色双黑字/深色双白字聊天窗、独立 UIWindow 采样异常回退及 60/120Hz 观测。"
+            title: "3. 相册自定义壁纸、液态玻璃材质与边界矩阵",
+            subtitle: "可从相册选你的真实壁纸测试折射效果；正式版 M2+ 将支持首页 / 消息页 / 聊天页 / 个人主页 / 他人主页 5 页独立开关。"
         )
+
+        let photoRow = makeHorizontalRow([
+            makeActionPill(title: "从相册选壁纸", symbol: "photo.on.rectangle.angled", prominence: .prominent) { [weak self] in
+                self?.presentPhotoWallpaperPicker()
+            },
+            makeActionPill(title: "恢复内置画布", symbol: "arrow.counterclockwise", prominence: .regular) { [weak self] in
+                self?.clearCustomPhotoWallpaper()
+            },
+        ])
+        body.addArrangedSubview(photoRow)
+
+        wallpaperInfoLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        wallpaperInfoLabel.textColor = .secondaryLabel
+        wallpaperInfoLabel.numberOfLines = 0
+        body.addArrangedSubview(wallpaperInfoLabel)
+
+        body.addArrangedSubview(makeSliderRow(title: "壁纸模糊度", value: 0.0, min: 0.0, max: 1.0, format: "%.0f%%", scale: 100) { [weak self] val in
+            self?.wallpaperBlurStrength = val
+            self?.backdropView.updateBackdropAdjustments(blurStrength: val, dimmingStrength: self?.wallpaperDimmingStrength ?? 0)
+            self?.refreshAllEnvironment()
+        })
+
+        body.addArrangedSubview(makeSliderRow(title: "壁纸暗化强度", value: 0.0, min: 0.0, max: 0.65, format: "%.0f%%", scale: 100) { [weak self] val in
+            self?.wallpaperDimmingStrength = val
+            self?.backdropView.updateBackdropAdjustments(blurStrength: self?.wallpaperBlurStrength ?? 0, dimmingStrength: val)
+            self?.refreshAllEnvironment()
+        })
+
+        let glassStyleSeg = UISegmentedControl(items: ["透明液态 (.clear)", "标准液态 (.regular)"])
+        glassStyleSeg.selectedSegmentIndex = 0
+        glassStyleSeg.addAction(UIAction { [weak self, weak glassStyleSeg] _ in
+            guard let self, let glassStyleSeg else { return }
+            self.glassStyle = (glassStyleSeg.selectedSegmentIndex == 0) ? .clear : .regular
+            self.refreshAllEnvironment()
+        }, for: .valueChanged)
+        body.addArrangedSubview(labeledRow("液态玻璃光学风格（推荐 .clear）", control: glassStyleSeg))
 
         let bgSeg = UISegmentedControl(items: DemoBackdropPreset.allCases.map(\.displayName))
         bgSeg.selectedSegmentIndex = 0
         bgSeg.addAction(UIAction { [weak self, weak bgSeg] _ in
             guard let self, let bgSeg, let preset = DemoBackdropPreset(rawValue: bgSeg.selectedSegmentIndex) else { return }
             self.backdropPreset = preset
+            self.backdropView.setCustomPhotoWallpaper(nil)
             self.backdropView.apply(preset: preset)
             self.refreshAllEnvironment()
         }, for: .valueChanged)
-        body.addArrangedSubview(labeledRow("程序化折射画布", control: bgSeg))
+        body.addArrangedSubview(labeledRow("内置程序化画布（未选相册壁纸时）", control: bgSeg))
 
         let modeSeg = UISegmentedControl(items: ["跟随系统", "浅色模式", "深色模式"])
         modeSeg.selectedSegmentIndex = 0
@@ -305,9 +360,9 @@ public final class MotionDemoRootViewController: UIViewController {
             self.appearanceMode = modes[modeSeg.selectedSegmentIndex]
             self.refreshAllEnvironment()
         }, for: .valueChanged)
-        body.addArrangedSubview(labeledRow("浅/深外观切换", control: modeSeg))
+        body.addArrangedSubview(labeledRow("浅/深外观切换（实时作用于整窗与聊天窗）", control: modeSeg))
 
-        let mountSeg = UISegmentedControl(items: ["宿主 Overlay (默认)", "独立 UIWindow (实验)"])
+        let mountSeg = UISegmentedControl(items: ["宿主 Overlay", "独立 UIWindow"])
         mountSeg.selectedSegmentIndex = 0
         mountSeg.addAction(UIAction { [weak self, weak mountSeg] _ in
             guard let self, let mountSeg else { return }
@@ -316,7 +371,8 @@ public final class MotionDemoRootViewController: UIViewController {
         }, for: .valueChanged)
         body.addArrangedSubview(labeledRow("浮窗挂载策略", control: mountSeg))
 
-        body.addArrangedSubview(makeSwitchRow("模拟采样异常（自动回退宿主 Overlay / Tier 2）", isOn: false) { [weak self] isOn in
+        // Strictly right-aligned UISwitch rows on the exact same vertical line inside card margin.
+        body.addArrangedSubview(makeSwitchRow("模拟采样异常（自动回退宿主 / Tier 2）", isOn: false) { [weak self] isOn in
             self?.samplingHealthy = !isOn
             self?.refreshAllEnvironment()
         })
@@ -332,11 +388,70 @@ public final class MotionDemoRootViewController: UIViewController {
             self?.telemetryHUD.setRunning(isOn)
         })
 
-        accessibilityStatusLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+        accessibilityStatusLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        accessibilityStatusLabel.textColor = .secondaryLabel
         accessibilityStatusLabel.numberOfLines = 0
         body.addArrangedSubview(accessibilityStatusLabel)
 
         contentStack.addArrangedSubview(card)
+    }
+
+    // MARK: - PHPickerViewController (Zero Full-Library Photo Permission Needed)
+
+    private func presentPhotoWallpaperPicker() {
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    public func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        guard let provider = results.first?.itemProvider,
+              provider.hasItemConformingToTypeIdentifier("public.image") else {
+            return
+        }
+        provider.loadDataRepresentation(forTypeIdentifier: "public.image") { [weak self] data, _ in
+            guard let data else { return }
+            Task { @MainActor [weak self] in
+                guard let self, let image = UIImage(data: data) else { return }
+                self.backdropView.setCustomPhotoWallpaper(image)
+                self.saveDemoWallpaper(image)
+                self.refreshAllEnvironment()
+            }
+        }
+    }
+
+    private func clearCustomPhotoWallpaper() {
+        backdropView.setCustomPhotoWallpaper(nil)
+        backdropView.apply(preset: backdropPreset)
+        if let url = demoWallpaperURL() {
+            try? FileManager.default.removeItem(at: url)
+        }
+        refreshAllEnvironment()
+    }
+
+    private func demoWallpaperURL() -> URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("LuminaDemo", isDirectory: true)
+            .appendingPathComponent("demo_wallpaper.jpg")
+    }
+
+    private func saveDemoWallpaper(_ image: UIImage) {
+        guard let url = demoWallpaperURL(),
+              let data = image.jpegData(compressionQuality: 0.88) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
+
+    private func loadSavedDemoWallpaperIfPresent() {
+        guard let url = demoWallpaperURL(),
+              let data = try? Data(contentsOf: url),
+              let image = UIImage(data: data) else { return }
+        backdropView.setCustomPhotoWallpaper(image)
     }
 
     // MARK: - Wiring & Triggers
@@ -356,12 +471,13 @@ public final class MotionDemoRootViewController: UIViewController {
 
         notificationCoordinator.onTapBannerToExpand = { [weak self] payload, cardView, mount in
             guard let self else { return }
+            let zones = self.backdropView.effectiveZones
             self.floatingChatTransition.presentFloatingChat(
                 from: cardView,
                 payload: payload,
                 on: mount,
                 appearance: self.resolvedAppearanceStyle(),
-                backdropLuminance: self.backdropPreset.estimatedCenterLuminance,
+                backdropLuminance: zones.middleContent,
                 tier: self.resolvedTier(),
                 tuning: self.tuning,
                 reduceMotion: self.reduceMotionOverride
@@ -380,7 +496,7 @@ public final class MotionDemoRootViewController: UIViewController {
             id: UUID().uuidString,
             conversationID: "demo-conv-A",
             senderName: "林屿",
-            messagePreview: "晚上一起测试液态玻璃通知的弹出曲线和悬浮聊天窗吧？",
+            messagePreview: "晚上一起测试液态玻璃通知的弹出曲线、回弹手感和悬浮聊天窗吧？",
             timestampText: "现在",
             avatarSeed: "peer-alpha",
             receivedAt: CACurrentMediaTime()
@@ -391,9 +507,9 @@ public final class MotionDemoRootViewController: UIViewController {
     private func triggerSameConversationRefresh() {
         sameConvCounter += 1
         let sampleBodies = [
-            "刚又发了一条补充消息，看看快速收缩再重新绽放的节奏。",
-            "连续发消息应该只合并成一张卡，不会刷屏也不会闪白。",
-            "点开通知卡可以直接体验浅色双黑字和深色双白字气泡！",
+            "刚又发了一条补充消息，看看快速收缩再重新绽放并带回弹的节奏。",
+            "连续发消息只合并成一张液态玻璃卡，不会刷屏也不会闪白。",
+            "点开通知卡可直接验证自定义壁纸上的浅色双黑字 / 深色双白字气泡！",
         ]
         let payload = DMNotificationPayload(
             id: UUID().uuidString,
@@ -410,8 +526,8 @@ public final class MotionDemoRootViewController: UIViewController {
     private func triggerDifferentConversationArrival() {
         otherConvIndex += 1
         let peers: [(id: String, name: String, seed: String, text: String)] = [
-            ("demo-conv-B", "江川", "peer-beta", "不同会话 B 到达：应进入短 FIFO 队列，等 A 满 2.2s 最短停留后再切换。"),
-            ("demo-conv-C", "夏柠", "peer-gamma", "不同会话 C 到达：若队列已满 3 条会丢弃最旧未读；超时 15s 自动过期。"),
+            ("demo-conv-B", "江川", "peer-beta", "不同会话 B 到达：进入短 FIFO 队列，等 A 满 2.2s 最短停留后再切换。"),
+            ("demo-conv-C", "夏柠", "peer-gamma", "不同会话 C 到达：队列上限 3 条，超出丢弃最旧未读；超时 15s 自动过期。"),
             ("demo-conv-D", "陈舟", "peer-delta", "不同会话 D 到达：悬浮聊天窗打开期间静默挂起，关闭回安全页再恢复队首。"),
         ]
         let item = peers[(otherConvIndex - 1) % peers.count]
@@ -465,7 +581,8 @@ public final class MotionDemoRootViewController: UIViewController {
         case .light: return .light
         case .dark: return .dark
         case .system:
-            return traitCollection.userInterfaceStyle == .light ? .light : .dark
+            let windowStyle = view.window?.windowScene?.traitCollection.userInterfaceStyle ?? traitCollection.userInterfaceStyle
+            return windowStyle == .light ? .light : .dark
         }
     }
 
@@ -479,33 +596,45 @@ public final class MotionDemoRootViewController: UIViewController {
     }
 
     private func refreshAllEnvironment() {
+        let uiStyle: UIUserInterfaceStyle
         switch appearanceMode {
-        case .system: overrideUserInterfaceStyle = .unspecified
-        case .light: overrideUserInterfaceStyle = .light
-        case .dark: overrideUserInterfaceStyle = .dark
+        case .system: uiStyle = .unspecified
+        case .light: uiStyle = .light
+        case .dark: uiStyle = .dark
         }
+        overrideUserInterfaceStyle = uiStyle
+        view.window?.overrideUserInterfaceStyle = uiStyle
 
         let resolvedStyle = resolvedAppearanceStyle()
         let tier = resolvedTier()
-        let topLum = backdropPreset.estimatedTopLuminance
-        let statusRes = LKStatusBarContrastResolver.resolve(appearance: resolvedStyle, topLuminance: topLum, isChatRoom: false)
+        let zones = backdropView.effectiveZones
+        let statusRes = LKStatusBarContrastResolver.resolve(
+            appearance: resolvedStyle,
+            topLuminance: zones.topChrome,
+            isChatRoom: false
+        )
         statusBarPolarity = statusRes.polarity
         setNeedsStatusBarAppearanceUpdate()
 
+        for surface in sectionSurfaces {
+            surface.configure(style: glassStyle, tier: tier, tintColor: nil, updateTint: true)
+        }
+
         notificationCoordinator.updateEnvironment(
             appearance: resolvedStyle,
-            backdropLuminance: topLum,
+            backdropLuminance: zones.topChrome,
             showMessagePreview: showMessagePreview,
             tuning: tuning,
             mountMode: mountMode,
             samplingHealthy: samplingHealthy,
             forceTier2Fallback: forceTier2Buttons,
-            reduceMotionOverride: reduceMotionOverride
+            reduceMotionOverride: reduceMotionOverride,
+            glassStyle: glassStyle
         )
 
         floatingChatTransition.updateEnvironment(
             appearance: resolvedStyle,
-            backdropLuminance: backdropPreset.estimatedCenterLuminance,
+            backdropLuminance: zones.middleContent,
             tier: tier
         )
 
@@ -522,17 +651,27 @@ public final class MotionDemoRootViewController: UIViewController {
         let effectiveMountLabel = notificationCoordinator.mountManager.effectiveMode == .hostOverlay
             ? "宿主 Overlay"
             : "独立 UIWindow"
-        let fallbackNote = notificationCoordinator.mountManager.didAutoFallbackToHostOverlay ? "（采样异常已自动回退）" : ""
-        let tierLabel = tier == .nativeTier1 ? "Tier 1 原生 Liquid Glass" : "Tier 2 自绘降级"
+        let fallbackNote = notificationCoordinator.mountManager.didAutoFallbackToHostOverlay ? "（采样异常回退）" : ""
+        let tierLabel = tier == .nativeTier1 ? "Tier 1 原生" : "Tier 2 降级"
+        let styleLabel = glassStyle == .clear ? ".clear 透明液态" : ".regular 标准液态"
 
         statusDetailLabel.text = """
-        资源包：\(bundleFound ? "LuminaKitResources.bundle 已加载" : "未找到") | 交互层：\(tierLabel)
-        挂载：\(effectiveMountLabel)\(fallbackNote) | 自动收起：\(String(format: "%.1fs", tuning.autoDismissDuration)) | 静音：100% Zero-Audio
+        资源包：\(bundleFound ? "已加载" : "未找到") | 交互：\(tierLabel) | 材质：\(styleLabel)
+        挂载：\(effectiveMountLabel)\(fallbackNote) | 阻尼：\(String(format: "%.2f", tuning.popInSpringDamping)) | 零音频
         """
 
-        let sysReduceTrans = UIAccessibility.isReduceTransparencyEnabled ? "开（保 Tier 1 仅提浓）" : "关"
-        let sysReduceMotion = (reduceMotionOverride || UIAccessibility.isReduceMotionEnabled) ? "开（柔和化）" : "关（标准弹簧）"
-        accessibilityStatusLabel.text = "无障碍状态：系统降低透明度 = \(sysReduceTrans) ｜ 减弱动态效果 = \(sysReduceMotion)"
+        let sourceDesc = backdropView.hasCustomPhotoWallpaper ? "相册自定义壁纸" : "内置画布（\(backdropPreset.displayName)）"
+        wallpaperInfoLabel.text = String(
+            format: "当前背景：%@ ｜ 分区亮度 顶%.2f / 中%.2f / 底%.2f",
+            sourceDesc,
+            zones.topChrome,
+            zones.middleContent,
+            zones.bottomDock
+        )
+
+        let sysReduceTrans = UIAccessibility.isReduceTransparencyEnabled ? "开（保 Tier 1 提浓）" : "关"
+        let sysReduceMotion = (reduceMotionOverride || UIAccessibility.isReduceMotionEnabled) ? "开（柔和）" : "关（真实弹簧回弹）"
+        accessibilityStatusLabel.text = "无障碍：降低透明度 = \(sysReduceTrans) ｜ 减弱动态 = \(sysReduceMotion)"
     }
 
     private func registerAccessibilityObservers() {
@@ -557,10 +696,12 @@ public final class MotionDemoRootViewController: UIViewController {
     // MARK: - UI Builders
 
     private func makeSectionCard(title: String, subtitle: String) -> (LKGlassSurface, UIStackView) {
-        let surface = LKGlassSurface(shape: .rounded(24), style: .regular)
+        let surface = LKGlassSurface(shape: .rounded(24), style: glassStyle)
+        sectionSurfaces.append(surface)
         let stack = UIStackView()
         stack.axis = .vertical
         stack.spacing = 12
+        stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLabel = UILabel()
@@ -610,7 +751,7 @@ public final class MotionDemoRootViewController: UIViewController {
     }
 
     private func makePlaygroundPill(title: String, symbol: String) -> LKGlassPillButton {
-        makeActionPill(title: title, symbol: symbol, prominence: .regular) { [weak self] in
+        makeActionPill(title: title, symbol: symbol, prominence: .clear) { [weak self] in
             self?.incrementTapCounter(source: title)
         }
     }
@@ -627,26 +768,90 @@ public final class MotionDemoRootViewController: UIViewController {
         return v
     }
 
-    private func makeSwitchRow(_ title: String, isOn: Bool, onChange: @escaping (Bool) -> Void) -> UIStackView {
-        let row = UIStackView()
-        row.axis = .horizontal
-        row.alignment = .center
-        row.spacing = 10
+    /// Strict right-edge aligned switch row: label shrinks/wraps cleanly before pushing switch out of bounds.
+    private func makeSwitchRow(_ title: String, isOn: Bool, onChange: @escaping (Bool) -> Void) -> UIView {
+        let container = UIView()
+        container.translatesAutoresizingMaskIntoConstraints = false
 
         let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
         label.text = title
         label.font = .systemFont(ofSize: 13.5, weight: .medium)
         label.numberOfLines = 0
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let toggle = UISwitch()
+        toggle.translatesAutoresizingMaskIntoConstraints = false
         toggle.isOn = isOn
+        toggle.setContentCompressionResistancePriority(.required, for: .horizontal)
+        toggle.setContentHuggingPriority(.required, for: .horizontal)
         toggle.addAction(UIAction { [weak toggle] _ in
             guard let toggle else { return }
             onChange(toggle.isOn)
         }, for: .valueChanged)
 
-        row.addArrangedSubview(label)
-        row.addArrangedSubview(toggle)
-        return row
+        container.addSubview(label)
+        container.addSubview(toggle)
+
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            label.topAnchor.constraint(greaterThanOrEqualTo: container.topAnchor, constant: 2),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor, constant: -2),
+            label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -12),
+
+            toggle.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            toggle.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            toggle.topAnchor.constraint(greaterThanOrEqualTo: container.topAnchor, constant: 2),
+            toggle.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor, constant: -2),
+            container.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
+        ])
+        return container
+    }
+
+    private func makeSliderRow(
+        title: String,
+        value: Double,
+        min: Float,
+        max: Float,
+        format: String,
+        scale: Double,
+        onChange: @escaping (Double) -> Void
+    ) -> UIStackView {
+        let v = UIStackView()
+        v.axis = .vertical
+        v.spacing = 4
+
+        let header = UIStackView()
+        header.axis = .horizontal
+        header.distribution = .equalSpacing
+
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+
+        let valueLabel = UILabel()
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
+        valueLabel.textColor = .secondaryLabel
+        valueLabel.text = String(format: format, value * scale)
+
+        header.addArrangedSubview(titleLabel)
+        header.addArrangedSubview(valueLabel)
+
+        let slider = UISlider()
+        slider.minimumValue = min
+        slider.maximumValue = max
+        slider.value = Float(value)
+        slider.addAction(UIAction { [weak slider, weak valueLabel] _ in
+            guard let slider, let valueLabel else { return }
+            let val = Double(slider.value)
+            valueLabel.text = String(format: format, val * scale)
+            onChange(val)
+        }, for: .valueChanged)
+
+        v.addArrangedSubview(header)
+        v.addArrangedSubview(slider)
+        return v
     }
 }

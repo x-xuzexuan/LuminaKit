@@ -30,6 +30,7 @@ public struct BackdropScopeSettings: Codable, Equatable, Sendable {
     public var homeEnabled: Bool
     public var messagesEnabled: Bool
     public var profileEnabled: Bool
+    public var profileOtherEnabled: Bool
     public var chatRoomEnabled: Bool
     public var blurRadius: Double
     public var darkModeDimming: Double
@@ -39,6 +40,7 @@ public struct BackdropScopeSettings: Codable, Equatable, Sendable {
         homeEnabled: true,
         messagesEnabled: true,
         profileEnabled: true,
+        profileOtherEnabled: true,
         chatRoomEnabled: true,
         blurRadius: 12.0,
         darkModeDimming: 0.28,
@@ -49,6 +51,7 @@ public struct BackdropScopeSettings: Codable, Equatable, Sendable {
         homeEnabled: Bool = true,
         messagesEnabled: Bool = true,
         profileEnabled: Bool = true,
+        profileOtherEnabled: Bool = true,
         chatRoomEnabled: Bool = true,
         blurRadius: Double = 12.0,
         darkModeDimming: Double = 0.28,
@@ -57,6 +60,7 @@ public struct BackdropScopeSettings: Codable, Equatable, Sendable {
         self.homeEnabled = homeEnabled
         self.messagesEnabled = messagesEnabled
         self.profileEnabled = profileEnabled
+        self.profileOtherEnabled = profileOtherEnabled
         self.chatRoomEnabled = chatRoomEnabled
         self.blurRadius = blurRadius
         self.darkModeDimming = darkModeDimming
@@ -68,6 +72,7 @@ public struct BackdropScopeSettings: Codable, Equatable, Sendable {
             homeEnabled: homeEnabled,
             messagesEnabled: messagesEnabled,
             profileEnabled: profileEnabled,
+            profileOtherEnabled: profileOtherEnabled,
             chatRoomEnabled: chatRoomEnabled,
             blurRadius: min(max(blurRadius, 0.0), 32.0),
             darkModeDimming: min(max(darkModeDimming, 0.0), 0.85),

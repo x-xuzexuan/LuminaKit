@@ -6,6 +6,8 @@ import Foundation
 public struct MotionTuningParameters: Codable, Equatable, Sendable {
     // MARK: - Notification Morph Timings (seconds, M1 initial tuning defaults)
     public var popInDuration: TimeInterval
+    /// Underdamped spring damping ratio on banner arrival (0.50 bouncy ... 0.90 crisp; M1 default 0.68).
+    public var popInSpringDamping: Double
     public var sameConversationCollapseDuration: TimeInterval
     public var sameConversationRebloomDuration: TimeInterval
     public var dismissDuration: TimeInterval
@@ -42,9 +44,10 @@ public struct MotionTuningParameters: Codable, Equatable, Sendable {
     public var pressReleaseDamping: Double
 
     public static let m1InitialDefaults = MotionTuningParameters(
-        popInDuration: 0.55,
+        popInDuration: 0.58,
+        popInSpringDamping: 0.68,
         sameConversationCollapseDuration: 0.15,
-        sameConversationRebloomDuration: 0.54,
+        sameConversationRebloomDuration: 0.56,
         dismissDuration: 0.20,
         autoDismissDuration: 5.0,
         minReadableDwell: 2.2,
@@ -54,8 +57,8 @@ public struct MotionTuningParameters: Codable, Equatable, Sendable {
         bannerHorizontalInset: 10.0,
         bannerTopGapBelowSafeArea: 8.0,
         bannerCornerRadius: 27.0,
-        bannerMinHeight: 72.0,
-        bannerMaxHeight: 82.0,
+        bannerMinHeight: 76.0,
+        bannerMaxHeight: 86.0,
         avatarFinalSize: 46.0,
         avatarCornerRadius: 12.0,
         floatingChatCornerRadius: 32.0,
@@ -70,9 +73,10 @@ public struct MotionTuningParameters: Codable, Equatable, Sendable {
     )
 
     public init(
-        popInDuration: TimeInterval = 0.55,
+        popInDuration: TimeInterval = 0.58,
+        popInSpringDamping: Double = 0.68,
         sameConversationCollapseDuration: TimeInterval = 0.15,
-        sameConversationRebloomDuration: TimeInterval = 0.54,
+        sameConversationRebloomDuration: TimeInterval = 0.56,
         dismissDuration: TimeInterval = 0.20,
         autoDismissDuration: TimeInterval = 5.0,
         minReadableDwell: TimeInterval = 2.2,
@@ -82,8 +86,8 @@ public struct MotionTuningParameters: Codable, Equatable, Sendable {
         bannerHorizontalInset: Double = 10.0,
         bannerTopGapBelowSafeArea: Double = 8.0,
         bannerCornerRadius: Double = 27.0,
-        bannerMinHeight: Double = 72.0,
-        bannerMaxHeight: Double = 82.0,
+        bannerMinHeight: Double = 76.0,
+        bannerMaxHeight: Double = 86.0,
         avatarFinalSize: Double = 46.0,
         avatarCornerRadius: Double = 12.0,
         floatingChatCornerRadius: Double = 32.0,
@@ -97,6 +101,7 @@ public struct MotionTuningParameters: Codable, Equatable, Sendable {
         pressReleaseDamping: Double = 0.72
     ) {
         self.popInDuration = popInDuration
+        self.popInSpringDamping = popInSpringDamping
         self.sameConversationCollapseDuration = sameConversationCollapseDuration
         self.sameConversationRebloomDuration = sameConversationRebloomDuration
         self.dismissDuration = dismissDuration
@@ -126,6 +131,7 @@ public struct MotionTuningParameters: Codable, Equatable, Sendable {
     public func clamped() -> MotionTuningParameters {
         var copy = self
         copy.popInDuration = min(max(popInDuration, 0.20), 1.20)
+        copy.popInSpringDamping = min(max(popInSpringDamping, 0.50), 0.92)
         copy.sameConversationCollapseDuration = min(max(sameConversationCollapseDuration, 0.08), 0.40)
         copy.sameConversationRebloomDuration = min(max(sameConversationRebloomDuration, 0.20), 1.20)
         copy.dismissDuration = min(max(dismissDuration, 0.10), 0.50)

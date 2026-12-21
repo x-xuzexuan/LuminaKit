@@ -12,9 +12,11 @@ public enum LKGlassStyleVariant: Equatable, Sendable {
     case clear
 }
 
-/// Unified Liquid Glass surface supporting verified iOS 26/27 `UIGlassEffect` (Tier 1)
+/// Unified Liquid Glass surface backed by verified iOS 26/27 `UIGlassEffect` (Tier 1)
 /// with clean material fallback (Tier 2).
-/// Preserves Tier 1 under Reduce Transparency by boosting tint opacity rather than downgrading tiers.
+/// - Tier 1 NEVER draws competing custom CAShapeLayer wireframes or duplicate shadowPaths over Apple's optical rim.
+/// - Caches applied effect signature so frame/corner animations NEVER re-instantiate `UIGlassEffect` per frame.
+/// - Preserves Tier 1 under Reduce Transparency by boosting tint opacity rather than downgrading tiers.
 @MainActor
 public final class LKGlassSurface: UIView {
     public let visualEffectView: UIVisualEffectView
@@ -28,6 +30,8 @@ public final class LKGlassSurface: UIView {
     private var customTintColor: UIColor?
     private var customBorderColor: UIColor?
     private var customBorderWidth: CGFloat
+    private var fallbackShadowOpacity: Float = 0.14
+    private var appliedEffectKey: String?
 
     public var contentView: UIView {
         visualEffectView.contentView
@@ -35,7 +39,7 @@ public final class LKGlassSurface: UIView {
 
     public init(
         shape: LKGlassShape = .capsule,
-        style: LKGlassStyleVariant = .regular,
+        style: LKGlassStyleVariant = .clear,
         tier: LKGlassInteractionTier = LKGlassCapabilityProbe.currentTier(),
         isInteractive: Bool = false,
         tintColor: UIColor? = nil,
@@ -64,7 +68,6 @@ public final class LKGlassSurface: UIView {
     private func commonInit() {
         backgroundColor = .clear
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.14
         layer.shadowRadius = 10.0
         layer.shadowOffset = CGSize(width: 0, height: 4)
 
@@ -91,7 +94,21 @@ public final class LKGlassSurface: UIView {
         rimBorderLayer.fillColor = UIColor.clear.cgColor
         layer.addSublayer(rimBorderLayer)
 
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: LKGlassSurface, _) in
+                self.applyAppearance()
+                self.setNeedsLayout()
+            }
+        }
+
         applyAppearance()
+    }
+
+    /// Fast animation-safe corner shape update that NEVER recreates `UIGlassEffect` (0 GPU pipeline stalls).
+    public func updateShapeOnly(_ newShape: LKGlassShape) {
+        guard shape != newShape else { return }
+        shape = newShape
+        applyCornerGeometry()
     }
 
     public func configure(
@@ -113,7 +130,7 @@ public final class LKGlassSurface: UIView {
         if updateTint { self.customTintColor = tintColor }
         if updateBorder { self.customBorderColor = borderColor }
         if let borderWidth { self.customBorderWidth = borderWidth }
-        if let shadowOpacity { self.layer.shadowOpacity = shadowOpacity }
+        if let shadowOpacity { self.fallbackShadowOpacity = shadowOpacity }
         applyAppearance()
         setNeedsLayout()
     }
@@ -130,6 +147,10 @@ public final class LKGlassSurface: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
+        applyCornerGeometry()
+    }
+
+    private func applyCornerGeometry() {
         let radius = resolvedCornerRadius
 
         if #available(iOS 26.0, *), tier == .nativeTier1 {
@@ -139,22 +160,32 @@ public final class LKGlassSurface: UIView {
             case .rounded(let fixedRadius):
                 visualEffectView.cornerConfiguration = .capsule(maximumRadius: fixedRadius)
             }
+            // Native UIGlassEffect renders its own optical refractive rim & shadow; never overlay a second wireframe.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            rimBorderLayer.isHidden = true
+            rimBorderLayer.path = nil
+            layer.shadowOpacity = 0.0
+            layer.shadowPath = nil
+            CATransaction.commit()
         } else {
             visualEffectView.layer.cornerRadius = radius
             visualEffectView.layer.cornerCurve = .continuous
-        }
 
-        let inset = max(customBorderWidth * 0.5, 0.25)
-        let pathRect = bounds.insetBy(dx: inset, dy: inset)
-        let path = UIBezierPath(roundedRect: pathRect, cornerRadius: max(0, radius - inset))
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        rimBorderLayer.frame = bounds
-        rimBorderLayer.path = path.cgPath
-        rimBorderLayer.lineWidth = customBorderWidth
-        rimBorderLayer.strokeColor = (customBorderColor ?? defaultRimColor).cgColor
-        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
-        CATransaction.commit()
+            let inset = max(customBorderWidth * 0.5, 0.25)
+            let pathRect = bounds.insetBy(dx: inset, dy: inset)
+            let path = UIBezierPath(roundedRect: pathRect, cornerRadius: max(0, radius - inset))
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            rimBorderLayer.isHidden = false
+            rimBorderLayer.frame = bounds
+            rimBorderLayer.path = path.cgPath
+            rimBorderLayer.lineWidth = customBorderWidth
+            rimBorderLayer.strokeColor = (customBorderColor ?? defaultRimColor).cgColor
+            layer.shadowOpacity = fallbackShadowOpacity
+            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
+            CATransaction.commit()
+        }
     }
 
     private var defaultRimColor: UIColor {
@@ -163,9 +194,21 @@ public final class LKGlassSurface: UIView {
             : UIColor.white.withAlphaComponent(0.68)
     }
 
+    private func colorSignature(_ color: UIColor?) -> String {
+        guard let color else { return "nil" }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        if color.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            return String(format: "%.3f,%.3f,%.3f,%.3f", r, g, b, a)
+        }
+        return "\(color.hashValue)"
+    }
+
     private func applyAppearance() {
         let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
         let isDark = traitCollection.userInterfaceStyle == .dark
+        let effectKey = "\(tier.rawValue)|\(styleVariant)|\(isInteractiveGlass)|\(reduceTransparency)|\(isDark)|\(colorSignature(customTintColor))"
+        guard effectKey != appliedEffectKey else { return }
+        appliedEffectKey = effectKey
 
         if #available(iOS 26.0, *), tier == .nativeTier1 {
             let effectStyle: UIGlassEffect.Style = (styleVariant == .clear) ? .clear : .regular
@@ -173,7 +216,9 @@ public final class LKGlassSurface: UIView {
             glassEffect.isInteractive = isInteractiveGlass
 
             if let tint = customTintColor {
-                glassEffect.tintColor = reduceTransparency ? tint.withAlphaComponent(min(1.0, tint.cgColor.alpha + 0.24)) : tint
+                glassEffect.tintColor = reduceTransparency
+                    ? tint.withAlphaComponent(min(1.0, tint.cgColor.alpha + 0.28))
+                    : tint
             } else if reduceTransparency {
                 glassEffect.tintColor = isDark
                     ? UIColor(white: 0.14, alpha: 0.82)
@@ -184,7 +229,9 @@ public final class LKGlassSurface: UIView {
 
             visualEffectView.effect = glassEffect
             fallbackTintView.backgroundColor = .clear
-            rimBorderLayer.isHidden = (customBorderColor == nil)
+            rimBorderLayer.isHidden = true
+            layer.shadowOpacity = 0.0
+            layer.shadowPath = nil
         } else {
             let blurStyle: UIBlurEffect.Style = isDark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight
             visualEffectView.effect = UIBlurEffect(style: blurStyle)
@@ -194,12 +241,13 @@ public final class LKGlassSurface: UIView {
                     ? tint.withAlphaComponent(min(1.0, tint.cgColor.alpha + 0.25))
                     : tint
             } else {
-                let defaultAlpha: CGFloat = reduceTransparency ? 0.84 : (styleVariant == .clear ? 0.18 : 0.30)
+                let defaultAlpha: CGFloat = reduceTransparency ? 0.84 : (styleVariant == .clear ? 0.14 : 0.26)
                 fallbackTintView.backgroundColor = isDark
                     ? UIColor(white: 0.12, alpha: defaultAlpha)
                     : UIColor(white: 0.97, alpha: defaultAlpha)
             }
             rimBorderLayer.isHidden = false
+            layer.shadowOpacity = fallbackShadowOpacity
         }
     }
 }

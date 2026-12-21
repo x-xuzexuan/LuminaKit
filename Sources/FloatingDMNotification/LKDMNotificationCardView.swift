@@ -100,7 +100,8 @@ public final class LKProceduralAvatarView: UIView {
 }
 
 /// Floating Liquid Glass DM notification card positioned directly below the Dynamic Island.
-/// Full-bleed translucent real-time refracting glass without hardcoded split colors or opaque gray fill.
+/// Uses pure native iOS 27 `UIGlassEffect(.clear)` by default (zero opaque white frost washout,
+/// zero competing inner corner wireframe) so true liquid refraction shines directly through the card.
 @MainActor
 public final class LKDMNotificationCardView: UIView {
     public let glassSurface: LKGlassSurface
@@ -112,15 +113,18 @@ public final class LKDMNotificationCardView: UIView {
 
     public private(set) var currentPayload: DMNotificationPayload?
     private var cornerRadius: CGFloat
+    private var glassStyle: LKGlassStyleVariant
 
     public init(
         cornerRadius: CGFloat = CGFloat(LKDesignTokens.bannerCornerRadius),
+        glassStyle: LKGlassStyleVariant = .clear,
         tier: LKGlassInteractionTier = LKGlassCapabilityProbe.currentTier()
     ) {
         self.cornerRadius = cornerRadius
+        self.glassStyle = glassStyle
         self.glassSurface = LKGlassSurface(
             shape: .rounded(cornerRadius),
-            style: .regular,
+            style: glassStyle,
             tier: tier,
             isInteractive: false
         )
@@ -165,13 +169,13 @@ public final class LKDMNotificationCardView: UIView {
         senderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         timestampLabel.translatesAutoresizingMaskIntoConstraints = false
-        timestampLabel.font = .systemFont(ofSize: 12.5, weight: .regular)
+        timestampLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
         timestampLabel.numberOfLines = 1
         timestampLabel.setContentHuggingPriority(.required, for: .horizontal)
         timestampLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
-        previewLabel.font = .systemFont(ofSize: 14.0, weight: .regular)
+        previewLabel.font = .systemFont(ofSize: 13.5, weight: .regular)
         previewLabel.numberOfLines = 2
         previewLabel.lineBreakMode = .byTruncatingTail
 
@@ -188,8 +192,8 @@ public final class LKDMNotificationCardView: UIView {
             textContainerView.leadingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: 12),
             textContainerView.trailingAnchor.constraint(equalTo: glassSurface.contentView.trailingAnchor, constant: -16),
             textContainerView.centerYAnchor.constraint(equalTo: glassSurface.contentView.centerYAnchor),
-            textContainerView.topAnchor.constraint(greaterThanOrEqualTo: glassSurface.contentView.topAnchor, constant: 11),
-            textContainerView.bottomAnchor.constraint(lessThanOrEqualTo: glassSurface.contentView.bottomAnchor, constant: -11),
+            textContainerView.topAnchor.constraint(greaterThanOrEqualTo: glassSurface.contentView.topAnchor, constant: 8),
+            textContainerView.bottomAnchor.constraint(lessThanOrEqualTo: glassSurface.contentView.bottomAnchor, constant: -8),
 
             senderLabel.topAnchor.constraint(equalTo: textContainerView.topAnchor),
             senderLabel.leadingAnchor.constraint(equalTo: textContainerView.leadingAnchor),
@@ -198,7 +202,7 @@ public final class LKDMNotificationCardView: UIView {
             timestampLabel.leadingAnchor.constraint(greaterThanOrEqualTo: senderLabel.trailingAnchor, constant: 8),
             timestampLabel.trailingAnchor.constraint(equalTo: textContainerView.trailingAnchor),
 
-            previewLabel.topAnchor.constraint(equalTo: senderLabel.bottomAnchor, constant: 3),
+            previewLabel.topAnchor.constraint(equalTo: senderLabel.bottomAnchor, constant: 2),
             previewLabel.leadingAnchor.constraint(equalTo: textContainerView.leadingAnchor),
             previewLabel.trailingAnchor.constraint(equalTo: textContainerView.trailingAnchor),
             previewLabel.bottomAnchor.constraint(equalTo: textContainerView.bottomAnchor),
@@ -211,63 +215,102 @@ public final class LKDMNotificationCardView: UIView {
         appearance: ResolvedInterfaceStyle,
         backdropLuminance: Double,
         cornerRadius: CGFloat,
+        glassStyle: LKGlassStyleVariant,
         tier: LKGlassInteractionTier
     ) {
         self.currentPayload = payload
         self.cornerRadius = cornerRadius
+        self.glassStyle = glassStyle
         avatarView.apply(seed: payload.avatarSeed, displayName: payload.senderName)
         senderLabel.text = payload.senderName
         timestampLabel.text = payload.timestampText
         previewLabel.text = payload.displayedPreview(showMessagePreview: showMessagePreview)
 
-        updateMaterialContrast(appearance: appearance, backdropLuminance: backdropLuminance, tier: tier)
+        updateMaterialContrast(
+            appearance: appearance,
+            backdropLuminance: backdropLuminance,
+            glassStyle: glassStyle,
+            tier: tier
+        )
     }
 
     public func updateMaterialContrast(
         appearance: ResolvedInterfaceStyle,
         backdropLuminance: Double,
+        glassStyle: LKGlassStyleVariant,
         tier: LKGlassInteractionTier
     ) {
+        self.glassStyle = glassStyle
         let clampedLum = min(max(backdropLuminance, 0.0), 1.0)
-        let useDarkInk = (appearance == .light) || (clampedLum >= 0.54)
+        // Determine ink polarity from actual backdrop luminance (and appearance when backdrop is neutral).
+        let useDarkInk: Bool
+        if clampedLum >= 0.56 {
+            useDarkInk = true
+        } else if clampedLum <= 0.34 {
+            useDarkInk = false
+        } else {
+            useDarkInk = (appearance == .light)
+        }
 
         if useDarkInk {
             senderLabel.textColor = UIColor(red: 0.067, green: 0.075, blue: 0.082, alpha: 1.0)
-            previewLabel.textColor = UIColor(red: 0.13, green: 0.15, blue: 0.18, alpha: 0.92)
-            timestampLabel.textColor = UIColor(red: 0.25, green: 0.28, blue: 0.33, alpha: 0.78)
-            let tintAlpha: CGFloat = clampedLum >= 0.72 ? 0.56 : 0.42
+            previewLabel.textColor = UIColor(red: 0.11, green: 0.13, blue: 0.16, alpha: 0.94)
+            timestampLabel.textColor = UIColor(red: 0.22, green: 0.25, blue: 0.30, alpha: 0.80)
+            applyTextLegibilityShadow(enabled: false)
+
+            // Keep Tier 1 pure crystal Liquid Glass (nil or ultra-subtle tint <= 0.10, NEVER 0.56 opaque frost).
+            let tint: UIColor? = (tier == .nativeTier1)
+                ? (clampedLum < 0.68 ? UIColor(white: 1.0, alpha: 0.10) : nil)
+                : UIColor(white: 1.0, alpha: 0.42)
+
             glassSurface.configure(
                 shape: .rounded(cornerRadius),
-                style: .regular,
+                style: glassStyle,
                 tier: tier,
-                tintColor: UIColor(white: 1.0, alpha: tintAlpha),
+                tintColor: tint,
                 updateTint: true,
-                borderColor: clampedLum >= 0.72
-                    ? UIColor.black.withAlphaComponent(0.12)
-                    : UIColor.white.withAlphaComponent(0.72),
+                borderColor: tier == .fallbackTier2 ? UIColor.white.withAlphaComponent(0.65) : nil,
                 updateBorder: true,
                 shadowOpacity: 0.14
             )
         } else {
-            senderLabel.textColor = UIColor(red: 0.97, green: 0.98, blue: 1.0, alpha: 1.0)
-            previewLabel.textColor = UIColor(red: 0.93, green: 0.95, blue: 0.98, alpha: 0.92)
-            timestampLabel.textColor = UIColor(red: 0.82, green: 0.85, blue: 0.90, alpha: 0.76)
+            senderLabel.textColor = UIColor.white
+            previewLabel.textColor = UIColor.white.withAlphaComponent(0.94)
+            timestampLabel.textColor = UIColor.white.withAlphaComponent(0.76)
+            applyTextLegibilityShadow(enabled: true)
+
+            // Pure clear/regular Liquid Glass with nil tint on dark scenes so colorful refraction stays rich!
+            let tint: UIColor? = (tier == .nativeTier1)
+                ? nil
+                : UIColor(white: 0.08, alpha: 0.36)
+
             glassSurface.configure(
                 shape: .rounded(cornerRadius),
-                style: .regular,
+                style: glassStyle,
                 tier: tier,
-                tintColor: UIColor(white: 0.08, alpha: 0.34),
+                tintColor: tint,
                 updateTint: true,
-                borderColor: UIColor.white.withAlphaComponent(0.26),
+                borderColor: tier == .fallbackTier2 ? UIColor.white.withAlphaComponent(0.24) : nil,
                 updateBorder: true,
-                shadowOpacity: 0.24
+                shadowOpacity: 0.22
             )
         }
     }
 
-    public func updateCornerRadius(_ radius: CGFloat, tier: LKGlassInteractionTier) {
+    private func applyTextLegibilityShadow(enabled: Bool) {
+        let opacity: Float = enabled ? 0.30 : 0.0
+        for lbl in [senderLabel, previewLabel, timestampLabel] {
+            lbl.layer.shadowColor = UIColor.black.cgColor
+            lbl.layer.shadowOffset = CGSize(width: 0, height: 0.8)
+            lbl.layer.shadowRadius = 2.2
+            lbl.layer.shadowOpacity = opacity
+        }
+    }
+
+    /// Animation-safe corner radius update that NEVER recreates `UIGlassEffect`.
+    public func updateAnimatedCornerRadius(_ radius: CGFloat) {
         self.cornerRadius = radius
-        glassSurface.configure(shape: .rounded(radius), tier: tier)
+        glassSurface.updateShapeOnly(.rounded(radius))
     }
 }
 #endif
