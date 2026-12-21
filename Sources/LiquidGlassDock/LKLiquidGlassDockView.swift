@@ -19,9 +19,9 @@ public final class LKLiquidGlassDockView: UIView {
     public var onTapSearch: (() -> Void)?
     public var onTapSettings: (() -> Void)?
 
-    /// Optional direct native `UITouch` redirect hooks used when a host tab or search button is
-    /// backed by a `UITapGestureRecognizer` / custom responder instead of a `UIControl`.
-    public var resolveDirectTabTouchTarget: ((LKHostTabKind) -> UIView?)?
+    /// Coordinate-aligned native `UITouch` redirect hook used when a host tab is backed by a
+    /// `UITapGestureRecognizer` or custom responder instead of a real target-action `UIControl`.
+    public var resolveAlignedTabTouchTarget: ((LKHostTabKind, CGPoint, UIWindow, UIEvent?) -> UIView?)?
     public var onDirectTabTouchForwarded: ((LKHostTabKind) -> Void)?
     public var resolveDirectSearchTouchTarget: (() -> UIView?)?
 
@@ -54,8 +54,9 @@ public final class LKLiquidGlassDockView: UIView {
     private var bottomPolarity: TextPolarity = .lightInkOnDarkGlass
     private var selectionLeadingConstraint: NSLayoutConstraint?
     private var selectionWidthConstraint: NSLayoutConstraint?
+    private static let settingsPillOffsetKey = "com.luminakit.settingsPillBottomOffset"
     private var settingsPillBottomConstraint: NSLayoutConstraint?
-    private var settingsPillBottomOffset: CGFloat = -72 // Cleared cleanly above Home bottom-right spinning disc
+    private var settingsPillBottomOffset: CGFloat = -16
     private var lastRedirectEventTimestamp: TimeInterval = -1
 
     public override init(frame: CGRect) {
@@ -99,21 +100,22 @@ public final class LKLiquidGlassDockView: UIView {
             }
         }
 
-        // 3. Main 4-tab Liquid Glass capsule (programmatic UIControl OR direct native UITouch redirect).
+        // 3. Main 4-tab Liquid Glass capsule (programmatic UIControl OR coordinate-aligned native UITouch redirect).
         let pInCapsule = convert(point, to: mainCapsuleSurface)
         if mainCapsuleSurface.bounds.contains(pInCapsule) {
             for kind in LKHostTabKind.allCases {
                 let control = tabControls[kind.rawValue]
                 let pInTab = convert(point, to: control)
                 if control.bounds.contains(pInTab) {
-                    if let directHostView = resolveDirectTabTouchTarget?(kind) {
+                    if let window,
+                       let alignedHostView = resolveAlignedTabTouchTarget?(kind, convert(point, to: window), window, event) {
                         let ts = event?.timestamp ?? CACurrentMediaTime()
-                        if abs(ts - lastRedirectEventTimestamp) > 0.05 {
+                        if abs(ts - lastRedirectEventTimestamp) > 0.06 {
                             lastRedirectEventTimestamp = ts
                             setSelectedTab(kind, animated: true)
                             onDirectTabTouchForwarded?(kind)
                         }
-                        return directHostView
+                        return alignedHostView
                     }
                     return control
                 }
@@ -223,6 +225,10 @@ public final class LKLiquidGlassDockView: UIView {
         }
         dockMergeContainer.contentView.addSubview(searchCircleButton)
 
+        if UserDefaults.standard.object(forKey: Self.settingsPillOffsetKey) != nil {
+            let saved = CGFloat(UserDefaults.standard.double(forKey: Self.settingsPillOffsetKey))
+            settingsPillBottomOffset = min(max(saved, -520), -12)
+        }
         let pillBottom = settingsPillButton.bottomAnchor.constraint(
             equalTo: dockMergeContainer.topAnchor,
             constant: settingsPillBottomOffset
@@ -327,10 +333,13 @@ public final class LKLiquidGlassDockView: UIView {
     @objc private func handleSettingsPillPan(_ recognizer: UIPanGestureRecognizer) {
         let translation = recognizer.translation(in: self)
         recognizer.setTranslation(.zero, in: self)
-        let maxUpward = -max(180, bounds.height * 0.55)
+        let maxUpward = -max(180, bounds.height * 0.58)
         let nextOffset = min(max(settingsPillBottomOffset + translation.y, maxUpward), -12)
         settingsPillBottomOffset = nextOffset
         settingsPillBottomConstraint?.constant = nextOffset
+        if recognizer.state == .ended || recognizer.state == .cancelled {
+            UserDefaults.standard.set(Double(nextOffset), forKey: Self.settingsPillOffsetKey)
+        }
     }
 
     private func registerObservers() {

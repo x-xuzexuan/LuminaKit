@@ -73,6 +73,11 @@ public final class LKHostLifecycleObserver {
 
     internal func notifyViewControllerDidAppear(_ vc: UIViewController) {
         guard isInstalled else { return }
+        let cls = NSStringFromClass(type(of: vc))
+        // Ignore LuminaKit's own Settings sheet & system photo picker so they don't flap host scope/dock.
+        if cls.contains("LuminaSettingsViewController") || cls.contains("PHPicker") {
+            return
+        }
         scheduleInspection()
     }
 
@@ -93,8 +98,15 @@ public final class LKHostLifecycleObserver {
 
     public func performInspection() {
         let window = activeKeyWindow()
+        let rawTopVC = window?.rootViewController.flatMap { topVisibleViewController(from: $0) }
+        if let rawTopVC {
+            let cls = NSStringFromClass(type(of: rawTopVC))
+            if cls.contains("LuminaSettingsViewController") || cls.contains("PHPicker") {
+                return
+            }
+        }
         let tabSnapshot = tabBarAdapter.refresh(in: window)
-        let leafVC = window?.rootViewController.flatMap { topVisibleViewController(from: $0) }
+        let leafVC = rawTopVC
         activeViewController = leafVC
 
         let scope: SceneScope

@@ -234,4 +234,24 @@ final class M2HostAndSettingsTests: XCTestCase {
         XCTAssertTrue(report.contains("朋友=2, 消息=15"))
         XCTAssertTrue(report.contains("已强制验证"))
     }
+
+    func testTabBarAlignmentMathAndTouchAlphaInvariant() {
+        // Align Douyin's 5-slot "我" tab (~x=362) directly beneath our 4-tab capsule's "我" (~x=274).
+        let hostCenter = CGPoint(x: 362, y: 800)
+        let fingerPoint = CGPoint(x: 274, y: 812)
+        let delta = LKTabBarAlignmentMath.translationDelta(
+            fromHostSlotCenter: hostCenter,
+            toTouchPoint: fingerPoint
+        )
+        XCTAssertEqual(delta.x, -88, accuracy: 0.001)
+        XCTAssertEqual(delta.y, 12, accuracy: 0.001)
+        // Applying delta puts host center directly on fingerPoint.
+        XCTAssertEqual(hostCenter.x + delta.x, fingerPoint.x, accuracy: 0.001)
+        XCTAssertEqual(hostCenter.y + delta.y, fingerPoint.y, accuracy: 0.001)
+
+        // Invisible redirect alpha must stay strictly > 0.01 (UIKit hitTest cutoff) yet < 0.02 (invisible).
+        XCTAssertTrue(LKTabBarAlignmentMath.isAlphaTouchEligible(LKTabBarAlignmentMath.invisibleTouchAliveAlpha))
+        XCTAssertLessThan(LKTabBarAlignmentMath.invisibleTouchAliveAlpha, 0.02)
+        XCTAssertFalse(LKTabBarAlignmentMath.isAlphaTouchEligible(0.001))
+    }
 }

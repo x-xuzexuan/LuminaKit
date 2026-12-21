@@ -91,16 +91,19 @@ public final class LKHostCoordinator {
                 }
             }
         }
-        dockView.resolveDirectTabTouchTarget = { [weak self] kind in
-            self?.lifecycle.tabBarAdapter.directTabTouchTargetIfNeeded(for: kind)
+        dockView.resolveAlignedTabTouchTarget = { [weak self] kind, windowPoint, window, event in
+            self?.lifecycle.tabBarAdapter.prepareAlignedDirectTabTouch(
+                for: kind,
+                at: windowPoint,
+                in: window,
+                event: event
+            )
         }
         dockView.onDirectTabTouchForwarded = { [weak self] _ in
             guard let self else { return }
             self.dockView.setScrollHidden(false, animated: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak self] in
-                self?.lifecycle.performInspection()
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+            // Wait long enough for Douyin's tab transition to finish before reconciling selection highlight.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.50) { [weak self] in
                 self?.lifecycle.performInspection()
             }
         }
@@ -179,14 +182,23 @@ public final class LKHostCoordinator {
         if !config.masterEnabled {
             backdropManager.detachAndRestore()
             lifecycle.tabBarAdapter.restoreHostTabBarIfNeeded()
-            if let window, !isSettingsPresented {
-                ensureDockMounted(in: window)
+            if let window {
+                ensureDockMounted(in: window, belowModal: isSettingsPresented)
                 dockView.setDockBarVisible(false)
                 dockView.setSettingsPillVisible(shouldShowSettingsEntryPill(scope: scope, leafVC: leafVC, isSettingsPresented: false))
                 dockView.setScrollHidden(false, animated: false)
             } else {
                 dockView.removeFromSuperview()
                 mountedWindow = nil
+            }
+            return
+        }
+
+        // While our own Settings sheet is visible, keep the Liquid Glass dock & hidden host bar untouched
+        // cleanly BEHIND the sheet so opening & dismissing never flash Douyin's raw original bar!
+        if isSettingsPresented {
+            if let window {
+                ensureDockMounted(in: window, belowModal: true)
             }
             return
         }
@@ -200,14 +212,11 @@ public final class LKHostCoordinator {
             isDynamicVideoPlaying: (scope == .homeFeed)
         )
 
-        guard let window, !isSettingsPresented else {
-            lifecycle.tabBarAdapter.restoreHostTabBarIfNeeded()
-            dockView.setDockBarVisible(false)
-            dockView.setSettingsPillVisible(false)
+        guard let window else {
             return
         }
 
-        ensureDockMounted(in: window)
+        ensureDockMounted(in: window, belowModal: false)
 
         let isRootTabScreen = (scope == .homeFeed || scope == .messages || scope == .profileSelf)
             || (scope == .other && tabSnapshot.selectedTab == .friends && !isPushedOrModal(leafVC))
@@ -241,17 +250,31 @@ public final class LKHostCoordinator {
         dockView.setSettingsPillVisible(showPill)
     }
 
-    private func ensureDockMounted(in window: UIWindow) {
+    /// Mounts `dockView` directly above the window's root content container and strictly BELOW
+    /// any presented modal `UITransitionView` (e.g. `LuminaSettingsViewController` pageSheet),
+    /// eliminating dock hide/show flicker & original-bar flash during sheet transitions.
+    private func ensureDockMounted(in window: UIWindow, belowModal: Bool) {
+        let nonDockSubviews = window.subviews.filter { $0 !== dockView }
+        let rootContainer = nonDockSubviews.first
+
         if mountedWindow !== window || dockView.superview !== window {
             dockView.removeFromSuperview()
             mountedWindow = window
-            window.addSubview(dockView)
+            if let rootContainer, belowModal || nonDockSubviews.count > 1 {
+                window.insertSubview(dockView, aboveSubview: rootContainer)
+            } else {
+                window.addSubview(dockView)
+            }
             NSLayoutConstraint.activate([
                 dockView.topAnchor.constraint(equalTo: window.topAnchor),
                 dockView.leadingAnchor.constraint(equalTo: window.leadingAnchor),
                 dockView.trailingAnchor.constraint(equalTo: window.trailingAnchor),
                 dockView.bottomAnchor.constraint(equalTo: window.bottomAnchor),
             ])
+        } else if belowModal || window.rootViewController?.presentedViewController != nil {
+            if let rootContainer {
+                window.insertSubview(dockView, aboveSubview: rootContainer)
+            }
         } else if window.subviews.last !== dockView {
             window.bringSubviewToFront(dockView)
         }
@@ -325,8 +348,8 @@ public final class LKHostCoordinator {
             sheet.delegate = settingsVC
         }
         presentedSettingsVC = settingsVC
-        dockView.setDockBarVisible(false)
-        dockView.setSettingsPillVisible(false)
+        // Keep dockView visible right below the sliding pageSheet (zero disappearance, zero original-bar flash!).
+        ensureDockMounted(in: window, belowModal: true)
         presenter.present(settingsVC, animated: true)
     }
 
@@ -334,10 +357,6 @@ public final class LKHostCoordinator {
         presentedSettingsVC = nil
         lifecycle.performInspection()
         reconcileAll()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
-            self?.lifecycle.performInspection()
-            self?.reconcileAll()
-        }
     }
 
     private func topmostPresenter(from root: UIViewController?) -> UIViewController? {
