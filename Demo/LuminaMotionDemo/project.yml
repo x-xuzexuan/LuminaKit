@@ -20,6 +20,10 @@ targets:
         product: LuminaCore
       - package: LuminaKit
         product: LKGlassKit
+      - package: LuminaKit
+        product: FloatingDMNotification
+      - package: LuminaKit
+        product: ChatRoomCanvas
     settings:
       base:
         INFOPLIST_FILE: Info.plist

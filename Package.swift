@@ -19,11 +19,23 @@ var packageTargets: [Target] = [
         path: "Sources/LKGlassKit"
     ),
     .target(
+        name: "FloatingDMNotification",
+        dependencies: ["LuminaCore", "LKGlassKit"],
+        path: "Sources/FloatingDMNotification"
+    ),
+    .target(
+        name: "ChatRoomCanvas",
+        dependencies: ["LuminaCore", "LKGlassKit", "FloatingDMNotification"],
+        path: "Sources/ChatRoomCanvas"
+    ),
+    .target(
         name: "LuminaKit",
         dependencies: [
             "LuminaEntryObjC",
             "LuminaCore",
             "LKGlassKit",
+            "FloatingDMNotification",
+            "ChatRoomCanvas",
         ],
         path: "Sources/LuminaKit",
         swiftSettings: enableRecallVault ? [.define("ENABLE_RECALL_VAULT")] : []
@@ -33,6 +45,8 @@ var packageTargets: [Target] = [
         dependencies: [
             "LuminaCore",
             "LKGlassKit",
+            "FloatingDMNotification",
+            "ChatRoomCanvas",
         ],
         path: "Tests/LuminaCoreTests"
     ),
@@ -57,6 +71,14 @@ let package = Package(
         .library(
             name: "LKGlassKit",
             targets: ["LKGlassKit"]
+        ),
+        .library(
+            name: "FloatingDMNotification",
+            targets: ["FloatingDMNotification"]
+        ),
+        .library(
+            name: "ChatRoomCanvas",
+            targets: ["ChatRoomCanvas"]
         ),
     ],
     targets: packageTargets
