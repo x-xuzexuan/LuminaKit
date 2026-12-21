@@ -276,4 +276,22 @@ final class GlassInteractionAndMaterialTests: XCTestCase {
         XCTAssertEqual(snapshot.tabs.count, 6)
         XCTAssertGreaterThanOrEqual(snapshot.works.count, 9)
     }
+
+    func testTier1SubstrateKeyRemainsInvariantAcrossTransparencyAndAppearance() {
+        // Tier 1 UIGlassEffect substrate MUST remain identical across Light/Dark and 0%..100% transparency
+        // so `visualEffectView.effect` is NEVER torn down on finger-up (zero 1-frame blackout flash).
+        let baseKey = LKGlassSubstrateKey(tier: .nativeTier1, styleVariant: .clear, isInteractive: false, isDark: false)
+        for isDark in [false, true] {
+            for pct in [100, 90, 55, 54, 30, 0] {
+                let optics = LKGlobalGlassMaterialCurve.resolve(transparency: Double(pct) / 100.0, isDark: isDark)
+                let style: LKGlassStyleVariant = optics.useClearGlassStyle ? .clear : .regular
+                let key = LKGlassSubstrateKey(tier: .nativeTier1, styleVariant: style, isInteractive: false, isDark: isDark)
+                XCTAssertEqual(key, baseKey, "Tier 1 substrate must stay invariant at \(pct)% (isDark=\(isDark))")
+            }
+        }
+        // Tier 2 UIBlurEffect still tracks Light vs Dark blur style properly.
+        let t2Light = LKGlassSubstrateKey(tier: .fallbackTier2, styleVariant: .clear, isInteractive: false, isDark: false)
+        let t2Dark = LKGlassSubstrateKey(tier: .fallbackTier2, styleVariant: .clear, isInteractive: false, isDark: true)
+        XCTAssertNotEqual(t2Light, t2Dark)
+    }
 }

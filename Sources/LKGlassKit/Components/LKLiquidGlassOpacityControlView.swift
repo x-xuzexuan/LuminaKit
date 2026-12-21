@@ -142,8 +142,10 @@ public final class LKLiquidGlassOpacityControlView: UIView {
         rootStack.addArrangedSubview(headerRow)
 
         // 2. Interactive Vertically Scrollable Personal Profile Preview Stage
+        // 420pt portrait viewport cleanly displays header, stats, tabs, works grid, and floating bottom dock at rest
+        // without the floating `功能` pill overlapping the category tabs, while leaving ~410pt of smooth scroll travel.
         profilePreviewView.translatesAutoresizingMaskIntoConstraints = false
-        profilePreviewView.heightAnchor.constraint(equalToConstant: 356).isActive = true
+        profilePreviewView.heightAnchor.constraint(equalToConstant: 420).isActive = true
         rootStack.addArrangedSubview(profilePreviewView)
 
         // 3. Apple-Style Slider Capsule: Left = Clear (100%) <-> Right = Tinted (0%)

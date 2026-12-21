@@ -103,10 +103,11 @@ public enum LKGlobalGlassMaterialCurve {
 ///
 /// Two-phase zero-stall update pipeline (locked 120Hz while dragging sliders):
 /// - **Interactive Preview (`didPreviewChangeNotification`)**: emitted during continuous slider drags with
-///   ZERO `UserDefaults` I/O and ZERO `UIGlassEffect` / `UIButton.Configuration` re-instantiation churn.
-///   Surfaces update a single lightweight GPU tint layer (`~0.01ms`) and numeric readouts update immediately.
+///   ZERO `UserDefaults` I/O and ZERO `UIButton.Configuration` re-instantiation churn.
+///   `LKGlassSurface` keeps a single persistent `UIGlassEffect` substrate and modulates its lightweight GPU
+///   tint overlay (`~0.01ms`) identically during drag AND commit -> zero finger-up flash.
 /// - **Commit (`didChangeNotification`)**: emitted once on finger-up or preset tap, persisting ONCE to
-///   `UserDefaults` and upgrading all glass surfaces & buttons to native `UIGlassEffect.tintColor`.
+///   `UserDefaults` and updating `UIButton.Configuration` glass buttons cleanly.
 @MainActor
 public final class LKGlobalGlassThemeController {
     public static let shared = LKGlobalGlassThemeController()
