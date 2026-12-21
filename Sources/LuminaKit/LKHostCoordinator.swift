@@ -228,6 +228,8 @@ public final class LKHostCoordinator {
 
         if shouldShowDock {
             lifecycle.tabBarAdapter.setHostTabBarHidden(true)
+            dockView.setRenderStyle(config.dockRenderStyle)
+            dockView.setShowsLabels(config.dockShowLabels)
             dockView.setDockBarVisible(true)
             if let activeTab = tabSnapshot.selectedTab {
                 dockView.setSelectedTab(activeTab, animated: true)

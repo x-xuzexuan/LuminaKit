@@ -47,6 +47,20 @@ public final class LKLiquidGlassDockView: UIView {
         prominence: .clear
     )
 
+    // True native iOS 26/27 UITabBarController Liquid Glass dock (primary mode on iOS 26+).
+    private var nativeDockControllerStorage: AnyObject?
+    private var requestedRenderStyle: DockRenderStyle = .nativeUITabBar
+    private var showsLabels: Bool = true
+    private var lastFriendsBadge: Int = 0
+    private var lastMessagesBadge: Int = 0
+
+    public var isUsingNativeUITabBar: Bool {
+        if #available(iOS 26.0, *), requestedRenderStyle == .nativeUITabBar {
+            return true
+        }
+        return false
+    }
+
     public private(set) var selectedTab: LKHostTabKind = .home
     public private(set) var isScrollHidden: Bool = false
     public private(set) var isDockBarVisible: Bool = true
@@ -85,11 +99,35 @@ public final class LKLiquidGlassDockView: UIView {
             }
         }
 
-        guard isDockBarVisible && !dockMergeContainer.isHidden && dockMergeContainer.alpha > 0.01 else {
+        guard isDockBarVisible else {
             return nil
         }
 
-        // 2. Standalone circular glass Search button (with optional native gesture redirect).
+        // 2. Native iOS 26/27 UITabBarController mode: pass real touches straight to Apple's
+        //    Liquid Glass capsule, lifting droplet lens, and detached UISearchTab circle.
+        if #available(iOS 26.0, *), requestedRenderStyle == .nativeUITabBar,
+           let nativeVC = nativeDockControllerStorage as? LKNativeDockTabBarController,
+           !nativeVC.view.isHidden, nativeVC.view.alpha > 0.01 {
+            let pInNative = convert(point, to: nativeVC.view)
+            if nativeVC.view.bounds.contains(pInNative),
+               let hit = nativeVC.view.hitTest(pInNative, with: event) {
+                let hitClass = String(describing: type(of: hit))
+                let isWrapper = hit === nativeVC.view
+                    || hit === nativeVC.selectedViewController?.viewIfLoaded
+                    || hitClass.contains("TransitionView")
+                    || hitClass.contains("WrapperView")
+                if !isWrapper && (hit.isDescendant(of: nativeVC.tabBar) || pInNative.y >= nativeVC.tabBar.frame.minY - 8) {
+                    return hit
+                }
+            }
+            return nil
+        }
+
+        guard !dockMergeContainer.isHidden && dockMergeContainer.alpha > 0.01 else {
+            return nil
+        }
+
+        // 3. Custom capsule fallback: standalone circular glass Search button.
         let pInSearch = convert(point, to: searchCircleButton)
         if searchCircleButton.bounds.contains(pInSearch) {
             if let directSearch = resolveDirectSearchTouchTarget?() {
@@ -137,20 +175,79 @@ public final class LKLiquidGlassDockView: UIView {
     public func setSelectedTab(_ tab: LKHostTabKind, animated: Bool = true) {
         let changed = (selectedTab != tab)
         selectedTab = tab
+        if #available(iOS 26.0, *), let nativeVC = nativeDockControllerStorage as? LKNativeDockTabBarController {
+            nativeVC.setSelectedKind(tab)
+        }
         updateTabVisuals(animated: animated && changed)
     }
 
     public func setBadges(friends: Int, messages: Int) {
-        friendsBadge.setCount(max(0, friends))
-        messagesBadge.setCount(max(0, messages))
+        lastFriendsBadge = max(0, friends)
+        lastMessagesBadge = max(0, messages)
+        friendsBadge.setCount(lastFriendsBadge)
+        messagesBadge.setCount(lastMessagesBadge)
+        if #available(iOS 26.0, *), let nativeVC = nativeDockControllerStorage as? LKNativeDockTabBarController {
+            nativeVC.setBadges(friends: lastFriendsBadge, messages: lastMessagesBadge)
+        }
+    }
+
+    public func setRenderStyle(_ style: DockRenderStyle) {
+        requestedRenderStyle = style
+        syncRenderModeVisibility()
+    }
+
+    public func setShowsLabels(_ show: Bool) {
+        showsLabels = show
+        if #available(iOS 26.0, *), let nativeVC = nativeDockControllerStorage as? LKNativeDockTabBarController {
+            nativeVC.setShowsLabels(show)
+        }
     }
 
     /// Shows or hides only the bottom dock bar (e.g. when host tab bar is unbound in fail-safe mode,
     /// keeping the compact `功能` settings pill accessible).
     public func setDockBarVisible(_ visible: Bool) {
         isDockBarVisible = visible
-        dockMergeContainer.isHidden = !visible
-        dockMergeContainer.isUserInteractionEnabled = visible
+        syncRenderModeVisibility()
+    }
+
+    private func syncRenderModeVisibility() {
+        let useNative = isUsingNativeUITabBar
+        if useNative {
+            ensureNativeDockMountedIfAvailable()
+        }
+        dockMergeContainer.isHidden = !isDockBarVisible || useNative
+        dockMergeContainer.isUserInteractionEnabled = isDockBarVisible && !useNative
+        if #available(iOS 26.0, *), let nativeVC = nativeDockControllerStorage as? LKNativeDockTabBarController {
+            nativeVC.view.isHidden = !isDockBarVisible || !useNative
+            nativeVC.view.isUserInteractionEnabled = isDockBarVisible && useNative
+        }
+    }
+
+    private func ensureNativeDockMountedIfAvailable() {
+        guard #available(iOS 26.0, *) else { return }
+        if nativeDockControllerStorage != nil { return }
+        let nativeVC = LKNativeDockTabBarController(showLabels: showsLabels)
+        nativeVC.onSelectTab = { [weak self] kind in
+            guard let self else { return }
+            self.selectedTab = kind
+            self.onSelectTab?(kind)
+        }
+        nativeVC.onTapSearch = { [weak self] in
+            self?.onTapSearch?()
+        }
+        nativeVC.view.translatesAutoresizingMaskIntoConstraints = false
+        nativeVC.setSelectedKind(selectedTab)
+        nativeVC.setBadges(friends: lastFriendsBadge, messages: lastMessagesBadge)
+        nativeVC.applyPolarity(bottomPolarity)
+
+        insertSubview(nativeVC.view, belowSubview: settingsPillButton)
+        NSLayoutConstraint.activate([
+            nativeVC.view.leadingAnchor.constraint(equalTo: leadingAnchor),
+            nativeVC.view.trailingAnchor.constraint(equalTo: trailingAnchor),
+            nativeVC.view.bottomAnchor.constraint(equalTo: bottomAnchor),
+            nativeVC.view.heightAnchor.constraint(equalToConstant: 128),
+        ])
+        nativeDockControllerStorage = nativeVC
     }
 
     public func setSettingsPillVisible(_ visible: Bool) {
@@ -181,6 +278,10 @@ public final class LKLiquidGlassDockView: UIView {
         let apply = {
             self.dockMergeContainer.transform = targetTransform
             self.dockMergeContainer.alpha = targetAlpha
+            if #available(iOS 26.0, *), let nativeVC = self.nativeDockControllerStorage as? LKNativeDockTabBarController {
+                nativeVC.view.transform = targetTransform
+                nativeVC.view.alpha = targetAlpha
+            }
             self.settingsPillButton.alpha = pillAlpha
         }
 
@@ -215,6 +316,7 @@ public final class LKLiquidGlassDockView: UIView {
         // Merged bottom Liquid Glass row: [4-tab Capsule] + [60pt Search Circle]
         dockMergeContainer.translatesAutoresizingMaskIntoConstraints = false
         addSubview(dockMergeContainer)
+        syncRenderModeVisibility()
 
         mainCapsuleSurface.translatesAutoresizingMaskIntoConstraints = false
         dockMergeContainer.contentView.addSubview(mainCapsuleSurface)
@@ -395,6 +497,9 @@ public final class LKLiquidGlassDockView: UIView {
         // Sync standalone Search circle & `功能` pill foreground ink so they never go dark-on-dark over video!
         searchCircleButton.updateAppearance(foregroundTint: primaryInk, updateTint: true)
         settingsPillButton.updateContent(foregroundTint: primaryInk, updateTint: true)
+        if #available(iOS 26.0, *), let nativeVC = nativeDockControllerStorage as? LKNativeDockTabBarController {
+            nativeVC.applyPolarity(bottomPolarity)
+        }
 
         positionSelectionPill(animated: animated)
     }

@@ -100,8 +100,8 @@ public final class LKHostLifecycleObserver {
     internal func notifyViewControllerDidAppear(_ vc: UIViewController) {
         guard isInstalled else { return }
         let cls = NSStringFromClass(type(of: vc))
-        // Ignore LuminaKit's own Settings sheet & system photo picker so they don't flap host scope/dock.
-        if cls.contains("LuminaSettingsViewController") || cls.contains("PHPicker") {
+        // Ignore LuminaKit's own Settings sheet, native dock VC, and system photo picker.
+        if cls.contains("LuminaSettingsViewController") || cls.contains("PHPicker") || cls.contains("LKNativeDock") {
             return
         }
         scheduleInspection()
@@ -127,7 +127,7 @@ public final class LKHostLifecycleObserver {
         let rawTopVC = window?.rootViewController.flatMap { topVisibleViewController(from: $0) }
         if let rawTopVC {
             let cls = NSStringFromClass(type(of: rawTopVC))
-            if cls.contains("LuminaSettingsViewController") || cls.contains("PHPicker") {
+            if cls.contains("LuminaSettingsViewController") || cls.contains("PHPicker") || cls.contains("LKNativeDock") {
                 return
             }
         }
@@ -146,6 +146,16 @@ public final class LKHostLifecycleObserver {
             topClassName = "None"
         }
 
+        let info = Bundle.main.infoDictionary
+        let sdkVer = (info?["DTPlatformVersion"] as? String) ?? (info?["DTSDKName"] as? String) ?? "unknown"
+        let compatFlag: String
+        if let rawCompat = info?["UIDesignRequiresCompatibility"] as? Bool {
+            compatFlag = rawCompat ? "Compat=YES" : "Compat=NO"
+        } else {
+            compatFlag = "Compat=unset"
+        }
+        let hostSDKSummary = "SDK=\(sdkVer), \(compatFlag), OS=\(ProcessInfo.processInfo.operatingSystemVersion.majorVersion).\(ProcessInfo.processInfo.operatingSystemVersion.minorVersion)"
+
         router.update(scope: scope)
         diagnosticSnapshot = LKHostDiagnosticSnapshot(
             activeScope: scope,
@@ -156,7 +166,8 @@ public final class LKHostLifecycleObserver {
             selectedTab: tabSnapshot.selectedTab,
             friendsUnreadCount: tabSnapshot.friendsUnreadCount,
             messagesUnreadCount: tabSnapshot.messagesUnreadCount,
-            isHostHookInstalled: isInstalled
+            isHostHookInstalled: isInstalled,
+            hostSDKInfo: hostSDKSummary
         )
 
         attachPrimaryScrollObserverIfAppropriate(for: leafVC, scope: scope)

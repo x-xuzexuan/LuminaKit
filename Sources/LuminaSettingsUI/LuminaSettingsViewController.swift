@@ -48,6 +48,8 @@ public final class LuminaSettingsViewController: UIViewController, PHPickerViewC
     // Interactive controls synced to configStore
     private var masterSwitch: UISwitch!
     private var dockSwitch: UISwitch!
+    private var dockStyleSeg: UISegmentedControl!
+    private var dockShowLabelsSwitch: UISwitch!
     private var dockAutoHideSwitch: UISwitch!
     private var backdropMasterSwitch: UISwitch!
 
@@ -258,6 +260,20 @@ public final class LuminaSettingsViewController: UIViewController, PHPickerViewC
         }
         dockSwitch = dSw
         body.addArrangedSubview(dRow)
+
+        dockStyleSeg = UISegmentedControl(items: ["原生 UITabBar（推荐）", "自定义胶囊"])
+        dockStyleSeg.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            let next: DockRenderStyle = self.dockStyleSeg.selectedSegmentIndex == 0 ? .nativeUITabBar : .customGlassCapsule
+            self.mutateConfig { $0.dockRenderStyle = next }
+        }, for: .valueChanged)
+        body.addArrangedSubview(makeLabeledControl("底栏渲染引擎（原生模式拥有真实液滴折射与拖动切换）", control: dockStyleSeg))
+
+        let (lblRow, lblSw) = makeSwitchRow("原生底栏显示文字标签（首页/朋友/消息/我）") { [weak self] isOn in
+            self?.mutateConfig { $0.dockShowLabels = isOn }
+        }
+        dockShowLabelsSwitch = lblSw
+        body.addArrangedSubview(lblRow)
 
         let (hRow, hSw) = makeSwitchRow("列表滚动时自动收起底栏") { [weak self] isOn in
             self?.mutateConfig { $0.dockAutoHideOnScroll = isOn }
@@ -580,6 +596,8 @@ public final class LuminaSettingsViewController: UIViewController, PHPickerViewC
 
         masterSwitch.isOn = cfg.masterEnabled
         dockSwitch.isOn = cfg.glassDockEnabled
+        dockStyleSeg.selectedSegmentIndex = (cfg.dockRenderStyle == .nativeUITabBar) ? 0 : 1
+        dockShowLabelsSwitch.isOn = cfg.dockShowLabels
         dockAutoHideSwitch.isOn = cfg.dockAutoHideOnScroll
         backdropMasterSwitch.isOn = cfg.backdropMasterEnabled
 

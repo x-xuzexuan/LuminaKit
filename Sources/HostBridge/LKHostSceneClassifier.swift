@@ -86,6 +86,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
     public var friendsUnreadCount: Int
     public var messagesUnreadCount: Int
     public var isHostHookInstalled: Bool
+    public var hostSDKInfo: String
 
     public init(
         activeScope: SceneScope = .other,
@@ -96,7 +97,8 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         selectedTab: LKHostTabKind? = nil,
         friendsUnreadCount: Int = 0,
         messagesUnreadCount: Int = 0,
-        isHostHookInstalled: Bool = false
+        isHostHookInstalled: Bool = false,
+        hostSDKInfo: String = "未探测"
     ) {
         self.activeScope = activeScope
         self.topViewControllerClass = topViewControllerClass
@@ -107,6 +109,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         self.friendsUnreadCount = max(0, friendsUnreadCount)
         self.messagesUnreadCount = max(0, messagesUnreadCount)
         self.isHostHookInstalled = isHostHookInstalled
+        self.hostSDKInfo = hostSDKInfo
     }
 
     public func formattedReport() -> String {
@@ -115,6 +118,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         return """
         LuminaKit \(LuminaVersion.semanticVersion) [\(LuminaVersion.milestoneTag)]
         生命周期桥接: \(isHostHookInstalled ? "已启用" : "未启用（沙箱/关闭）")
+        宿主 SDK 信息: \(hostSDKInfo)
         当前 6-Scope: \(activeScope.rawValue)
         顶层页面类: \(topViewControllerClass)
         底栏适配: \(tabBarAdapterSummary)

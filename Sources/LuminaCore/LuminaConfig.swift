@@ -21,6 +21,13 @@ public enum MotionIntensity: String, Codable, Equatable, CaseIterable, Sendable 
     case reduced
 }
 
+public enum DockRenderStyle: String, Codable, Equatable, CaseIterable, Sendable {
+    /// True native iOS 26/27 `UITabBarController` + `UISearchTab` Liquid Glass droplet lens.
+    case nativeUITabBar
+    /// Custom `UIGlassEffect` capsule + `LKGlassCircleButton` fallback (global slider controllable).
+    case customGlassCapsule
+}
+
 public enum NotificationMountMode: String, Codable, Equatable, CaseIterable, Sendable {
     case hostOverlay
     case detachedWindow
@@ -212,6 +219,8 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
     /// Global master switch for immediate, zero-restart rollback inside the host app.
     public var masterEnabled: Bool
     public var glassDockEnabled: Bool
+    public var dockRenderStyle: DockRenderStyle
+    public var dockShowLabels: Bool
     public var dockAutoHideOnScroll: Bool
     public var backdropMasterEnabled: Bool
     public var messagesCanvasEnabled: Bool
@@ -233,6 +242,8 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         case schemaVersion
         case masterEnabled
         case glassDockEnabled
+        case dockRenderStyle
+        case dockShowLabels
         case dockAutoHideOnScroll
         case backdropMasterEnabled
         case messagesCanvasEnabled
@@ -252,6 +263,8 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         schemaVersion: Int = 2,
         masterEnabled: Bool = true,
         glassDockEnabled: Bool = true,
+        dockRenderStyle: DockRenderStyle = .nativeUITabBar,
+        dockShowLabels: Bool = true,
         dockAutoHideOnScroll: Bool = true,
         backdropMasterEnabled: Bool = true,
         messagesCanvasEnabled: Bool = true,
@@ -269,6 +282,8 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.schemaVersion = schemaVersion
         self.masterEnabled = masterEnabled
         self.glassDockEnabled = glassDockEnabled
+        self.dockRenderStyle = dockRenderStyle
+        self.dockShowLabels = dockShowLabels
         self.dockAutoHideOnScroll = dockAutoHideOnScroll
         self.backdropMasterEnabled = backdropMasterEnabled
         self.messagesCanvasEnabled = messagesCanvasEnabled
@@ -289,6 +304,8 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 2
         self.masterEnabled = try c.decodeIfPresent(Bool.self, forKey: .masterEnabled) ?? true
         self.glassDockEnabled = try c.decodeIfPresent(Bool.self, forKey: .glassDockEnabled) ?? true
+        self.dockRenderStyle = try c.decodeIfPresent(DockRenderStyle.self, forKey: .dockRenderStyle) ?? .nativeUITabBar
+        self.dockShowLabels = try c.decodeIfPresent(Bool.self, forKey: .dockShowLabels) ?? true
         self.dockAutoHideOnScroll = try c.decodeIfPresent(Bool.self, forKey: .dockAutoHideOnScroll) ?? true
         self.backdropMasterEnabled = try c.decodeIfPresent(Bool.self, forKey: .backdropMasterEnabled) ?? true
         self.messagesCanvasEnabled = try c.decodeIfPresent(Bool.self, forKey: .messagesCanvasEnabled) ?? true

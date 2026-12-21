@@ -304,4 +304,34 @@ final class M2HostAndSettingsTests: XCTestCase {
         )
         XCTAssertEqual(coveredByWhiteCells.zonePolarity.bottomDock, .darkInkOnLightGlass)
     }
+
+    func testDockRenderStyleDefaultsAndRoundTripCompatibility() throws {
+        // Older v1/v2 JSON missing dockRenderStyle/dockShowLabels must default to native UITabBar + labels.
+        let legacyJSON = """
+        {
+          "schemaVersion": 2,
+          "masterEnabled": true,
+          "glassDockEnabled": true
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(LuminaConfig.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decodedLegacy.dockRenderStyle, .nativeUITabBar)
+        XCTAssertTrue(decodedLegacy.dockShowLabels)
+
+        var custom = LuminaConfig.default
+        custom.dockRenderStyle = .customGlassCapsule
+        custom.dockShowLabels = false
+        let encoded = try JSONEncoder().encode(custom)
+        let roundTripped = try JSONDecoder().decode(LuminaConfig.self, from: encoded)
+        XCTAssertEqual(roundTripped.dockRenderStyle, .customGlassCapsule)
+        XCTAssertFalse(roundTripped.dockShowLabels)
+
+        let diag = LKHostDiagnosticSnapshot(
+            activeScope: .homeFeed,
+            topViewControllerClass: "SampleFeedVC",
+            tabBarAdapterSummary: "宿主自定义底栏已安全绑定",
+            hostSDKInfo: "SDK=27.1, Compat=NO, OS=27.1"
+        )
+        XCTAssertTrue(diag.formattedReport().contains("宿主 SDK 信息: SDK=27.1, Compat=NO, OS=27.1"))
+    }
 }
