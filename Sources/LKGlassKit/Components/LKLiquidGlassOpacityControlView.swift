@@ -2,8 +2,9 @@
 import UIKit
 import LuminaCore
 
-/// Reusable Apple-style global Liquid Glass transparency control with live refraction preview,
-/// explicit numeric percentage readout (`透明度 X% · 色调 Y%`), detent ticks, and quick presets.
+/// Reusable Apple-style global Liquid Glass transparency control featuring an interactive,
+/// vertically scrollable Personal Profile live preview whose wallpaper, blur, and dimming stay
+/// synchronized with the user's background settings, paired with explicit numeric percentage readouts.
 /// Drives `LKGlobalGlassThemeController.shared` so every glass surface across the app updates live.
 /// 100% clean-room original code & SF Symbols; strictly zero audio.
 @MainActor
@@ -18,26 +19,10 @@ public final class LKLiquidGlassOpacityControlView: UIView {
     private let valueBadgeSurface = LKGlassSurface(shape: .capsule, style: .clear)
     private let valueBadgeLabel = UILabel()
 
-    // Live interactive refraction preview stage
-    private let previewContainer = UIView()
-    private let previewGradientLayer = CAGradientLayer()
-    private let previewArcLayer = CAShapeLayer()
-    private let previewImageView = UIImageView()
-    private let previewHeadlineLabel = UILabel()
-    private let previewSubheadLabel = UILabel()
-    private let previewCircleButton = LKGlassCircleButton(
-        symbolName: "line.3.horizontal",
-        pointSize: 16,
-        weight: .semibold,
-        prominence: .clear,
-        accessibilityLabel: "预览菜单按钮"
-    )
-    private let previewSearchGlass = LKGlassSurface(shape: .capsule, style: .clear)
-    private let previewSearchIcon = UIImageView()
-    private let previewSearchLabel = UILabel()
-    private let previewNumericTag = UILabel()
+    // Interactive scrollable Personal Profile live refraction preview
+    public let profilePreviewView = LKProfileGlassPreviewView()
 
-    // Apple-style slider capsule (Left = Clear / Right = Tinted)
+    // Apple-style slider capsule (Left = Clear 100% <-> Right = Tinted 0%)
     private let sliderCapsule = LKGlassSurface(shape: .capsule, style: .clear)
     private let clearIconButton = UIButton(type: .system)
     private let tintedIconButton = UIButton(type: .system)
@@ -77,41 +62,31 @@ public final class LKLiquidGlassOpacityControlView: UIView {
         fatalError("init(coder:) is not supported")
     }
 
+    /// Synchronizes the preview card's background (photo wallpaper, procedural canvas, blur, dimming, and luminance).
+    public func updateBackdrop(image: UIImage?, parameters: LKBackdropRenderParameters) {
+        profilePreviewView.updateBackdrop(image: image, parameters: parameters)
+    }
+
+    /// Convenience helper when only updating the photo wallpaper image without changing other backdrop parameters.
     public func updatePreviewImage(_ image: UIImage?) {
-        previewImageView.image = image
-        previewImageView.isHidden = (image == nil)
+        let params = LKBackdropRenderParameters(
+            hasCustomImage: image != nil,
+            fallbackPalette: .darkAurora,
+            blurStrength: 0.0,
+            dimmingStrength: 0.0
+        )
+        profilePreviewView.updateBackdrop(image: image, parameters: params)
+    }
+
+    /// Binds live profile metadata & optional user avatar / work thumbnails (used by M2/M5 host integration).
+    public func updateProfileSnapshot(_ snapshot: LKProfilePreviewSnapshot, media: LKProfilePreviewMedia = .empty) {
+        profilePreviewView.updateProfile(snapshot, media: media)
     }
 
     public func updateTier(_ tier: LKGlassInteractionTier) {
-        previewCircleButton.updateTier(tier)
-        previewSearchGlass.configure(tier: tier)
+        profilePreviewView.updateTier(tier)
         valueBadgeSurface.configure(tier: tier)
         sliderCapsule.configure(tier: tier)
-    }
-
-    public override func layoutSubviews() {
-        super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        previewGradientLayer.frame = previewContainer.bounds
-        let b = previewContainer.bounds
-        if b.width > 1 && b.height > 1 {
-            let path = UIBezierPath()
-            path.move(to: CGPoint(x: b.width * 0.12, y: b.height * 0.72))
-            path.addQuadCurve(
-                to: CGPoint(x: b.width * 1.05, y: b.height * 0.12),
-                controlPoint: CGPoint(x: b.width * 0.42, y: b.height * 0.16)
-            )
-            path.addLine(to: CGPoint(x: b.width * 1.05, y: b.height * 0.56))
-            path.addQuadCurve(
-                to: CGPoint(x: b.width * 0.25, y: b.height * 0.78),
-                controlPoint: CGPoint(x: b.width * 0.56, y: b.height * 0.46)
-            )
-            path.close()
-            previewArcLayer.frame = b
-            previewArcLayer.path = path.cgPath
-        }
-        CATransaction.commit()
     }
 
     private func setupHierarchy() {
@@ -166,122 +141,10 @@ public final class LKLiquidGlassOpacityControlView: UIView {
         headerRow.addArrangedSubview(valueBadgeSurface)
         rootStack.addArrangedSubview(headerRow)
 
-        // 2. Real-Time Refraction Preview Stage
-        previewContainer.translatesAutoresizingMaskIntoConstraints = false
-        previewContainer.layer.cornerRadius = 20
-        previewContainer.layer.cornerCurve = .continuous
-        previewContainer.clipsToBounds = true
-        previewContainer.heightAnchor.constraint(equalToConstant: 142).isActive = true
-
-        previewGradientLayer.colors = [
-            UIColor(red: 0.45, green: 0.68, blue: 0.94, alpha: 1.0).cgColor,
-            UIColor(red: 0.78, green: 0.87, blue: 0.96, alpha: 1.0).cgColor,
-            UIColor(red: 0.92, green: 0.91, blue: 0.88, alpha: 1.0).cgColor,
-        ]
-        previewGradientLayer.locations = [0.0, 0.56, 1.0]
-        previewGradientLayer.startPoint = CGPoint(x: 0.2, y: 0.0)
-        previewGradientLayer.endPoint = CGPoint(x: 0.8, y: 1.0)
-        previewContainer.layer.addSublayer(previewGradientLayer)
-
-        previewArcLayer.fillColor = UIColor(red: 0.95, green: 0.94, blue: 0.86, alpha: 0.78).cgColor
-        previewArcLayer.strokeColor = UIColor.white.withAlphaComponent(0.65).cgColor
-        previewArcLayer.lineWidth = 1.5
-        previewContainer.layer.addSublayer(previewArcLayer)
-
-        previewImageView.translatesAutoresizingMaskIntoConstraints = false
-        previewImageView.contentMode = .scaleAspectFill
-        previewImageView.isHidden = true
-        previewContainer.addSubview(previewImageView)
-        NSLayoutConstraint.activate([
-            previewImageView.topAnchor.constraint(equalTo: previewContainer.topAnchor),
-            previewImageView.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor),
-            previewImageView.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor),
-            previewImageView.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor),
-        ])
-
-        // Bottom sample strip inside preview so user clearly sees glass refracting text underneath
-        let lowerStrip = UIView()
-        lowerStrip.translatesAutoresizingMaskIntoConstraints = false
-        lowerStrip.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.84)
-        previewContainer.addSubview(lowerStrip)
-
-        previewHeadlineLabel.translatesAutoresizingMaskIntoConstraints = false
-        previewHeadlineLabel.text = "欢迎体验 LuminaKit"
-        previewHeadlineLabel.font = .systemFont(ofSize: 22, weight: .heavy)
-        previewHeadlineLabel.textColor = .label
-        lowerStrip.addSubview(previewHeadlineLabel)
-
-        previewSubheadLabel.translatesAutoresizingMaskIntoConstraints = false
-        previewSubheadLabel.text = "实时折射 · 弹窗 / 聊天 / 主页 / 首页同步"
-        previewSubheadLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        previewSubheadLabel.textColor = .secondaryLabel
-        lowerStrip.addSubview(previewSubheadLabel)
-
-        NSLayoutConstraint.activate([
-            lowerStrip.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor),
-            lowerStrip.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor),
-            lowerStrip.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor),
-            lowerStrip.heightAnchor.constraint(equalToConstant: 62),
-
-            previewHeadlineLabel.leadingAnchor.constraint(equalTo: lowerStrip.leadingAnchor, constant: 16),
-            previewHeadlineLabel.trailingAnchor.constraint(equalTo: lowerStrip.trailingAnchor, constant: -16),
-            previewHeadlineLabel.topAnchor.constraint(equalTo: lowerStrip.topAnchor, constant: 8),
-
-            previewSubheadLabel.leadingAnchor.constraint(equalTo: previewHeadlineLabel.leadingAnchor),
-            previewSubheadLabel.trailingAnchor.constraint(equalTo: previewHeadlineLabel.trailingAnchor),
-            previewSubheadLabel.topAnchor.constraint(equalTo: previewHeadlineLabel.bottomAnchor, constant: 2),
-        ])
-
-        // Floating live Liquid Glass controls hovering over the preview text
-        previewCircleButton.translatesAutoresizingMaskIntoConstraints = false
-        previewSearchGlass.translatesAutoresizingMaskIntoConstraints = false
-        previewContainer.addSubview(previewCircleButton)
-        previewContainer.addSubview(previewSearchGlass)
-
-        previewSearchIcon.translatesAutoresizingMaskIntoConstraints = false
-        previewSearchIcon.image = UIImage(
-            systemName: "magnifyingglass",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        )
-        previewSearchIcon.tintColor = .label
-        previewSearchIcon.setContentHuggingPriority(.required, for: .horizontal)
-
-        previewSearchLabel.translatesAutoresizingMaskIntoConstraints = false
-        previewSearchLabel.text = "搜索"
-        previewSearchLabel.font = .systemFont(ofSize: 14.5, weight: .medium)
-        previewSearchLabel.textColor = .secondaryLabel
-
-        previewNumericTag.translatesAutoresizingMaskIntoConstraints = false
-        previewNumericTag.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .bold)
-        previewNumericTag.textColor = .label
-        previewNumericTag.setContentHuggingPriority(.required, for: .horizontal)
-
-        previewSearchGlass.contentView.addSubview(previewSearchIcon)
-        previewSearchGlass.contentView.addSubview(previewSearchLabel)
-        previewSearchGlass.contentView.addSubview(previewNumericTag)
-
-        NSLayoutConstraint.activate([
-            previewCircleButton.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor, constant: 16),
-            previewCircleButton.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor, constant: -16),
-            previewCircleButton.widthAnchor.constraint(equalToConstant: 42),
-            previewCircleButton.heightAnchor.constraint(equalToConstant: 42),
-
-            previewSearchGlass.leadingAnchor.constraint(equalTo: previewCircleButton.trailingAnchor, constant: 10),
-            previewSearchGlass.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor, constant: -16),
-            previewSearchGlass.centerYAnchor.constraint(equalTo: previewCircleButton.centerYAnchor),
-            previewSearchGlass.heightAnchor.constraint(equalToConstant: 42),
-
-            previewSearchIcon.leadingAnchor.constraint(equalTo: previewSearchGlass.contentView.leadingAnchor, constant: 14),
-            previewSearchIcon.centerYAnchor.constraint(equalTo: previewSearchGlass.contentView.centerYAnchor),
-
-            previewSearchLabel.leadingAnchor.constraint(equalTo: previewSearchIcon.trailingAnchor, constant: 6),
-            previewSearchLabel.centerYAnchor.constraint(equalTo: previewSearchGlass.contentView.centerYAnchor),
-
-            previewNumericTag.trailingAnchor.constraint(equalTo: previewSearchGlass.contentView.trailingAnchor, constant: -14),
-            previewNumericTag.centerYAnchor.constraint(equalTo: previewSearchGlass.contentView.centerYAnchor),
-        ])
-
-        rootStack.addArrangedSubview(previewContainer)
+        // 2. Interactive Vertically Scrollable Personal Profile Preview Stage
+        profilePreviewView.translatesAutoresizingMaskIntoConstraints = false
+        profilePreviewView.heightAnchor.constraint(equalToConstant: 356).isActive = true
+        rootStack.addArrangedSubview(profilePreviewView)
 
         // 3. Apple-Style Slider Capsule: Left = Clear (100%) <-> Right = Tinted (0%)
         sliderCapsule.translatesAutoresizingMaskIntoConstraints = false
@@ -362,7 +225,7 @@ public final class LKLiquidGlassOpacityControlView: UIView {
         rootStack.addArrangedSubview(presetControl)
 
         // 5. Clean-room explanatory caption
-        captionLabel.text = "“透明”更通透且折射更明显，“色调”可增加不透明度以提升文字与控件对比度。此调节为全局生效，实时同步作用于通知弹窗、悬浮聊天窗与气泡、主页、消息页及首页。"
+        captionLabel.text = "可在上方个人主页预览窗内直接上下滑动，观察自定义壁纸、模糊与暗化在顶部栏和悬浮底栏下的实时折射效果。此调节全局生效，同步作用于弹窗、聊天窗、主页、消息页与首页。"
         captionLabel.font = .systemFont(ofSize: 12, weight: .regular)
         captionLabel.textColor = .secondaryLabel
         captionLabel.numberOfLines = 0
@@ -382,8 +245,7 @@ public final class LKLiquidGlassOpacityControlView: UIView {
         let tintPct = settings.tintDensityPercent
 
         valueBadgeLabel.text = "透明度 \(transPct)%"
-        tierLabel.text = "\(settings.tierDescription) · 色调浓度 \(tintPct)%"
-        previewNumericTag.text = "\(transPct)%"
+        tierLabel.text = "\(settings.tierDescription) · 色调 \(tintPct)% · 上下滑动预览主页"
 
         if let matchingIdx = presetValues.firstIndex(where: { Int(($0 * 100.0).rounded()) == transPct }) {
             presetControl.selectedSegmentIndex = matchingIdx

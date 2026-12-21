@@ -137,7 +137,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         statusTitleLabel.font = .systemFont(ofSize: 17.5, weight: .bold)
-        statusTitleLabel.text = "LuminaMotionDemo · \(LuminaVersion.semanticVersion) (M1.5)"
+        statusTitleLabel.text = "LuminaMotionDemo · \(LuminaVersion.semanticVersion) (M1.6)"
 
         statusDetailLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
         statusDetailLabel.numberOfLines = 0
@@ -329,6 +329,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
                 guard let self else { return }
                 self.wallpaperBlurStrength = val
                 self.backdropView.updateBackdropAdjustments(blurStrength: val, dimmingStrength: self.wallpaperDimmingStrength)
+                self.syncBackdropToOpacityPreview()
             }
         ))
 
@@ -339,6 +340,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
                 guard let self else { return }
                 self.wallpaperDimmingStrength = val
                 self.backdropView.updateBackdropAdjustments(blurStrength: self.wallpaperBlurStrength, dimmingStrength: val)
+                self.syncBackdropToOpacityPreview()
                 self.refreshWallpaperZoneReadout()
             },
             onCommit: { [weak self] _ in
@@ -346,8 +348,8 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
             }
         ))
 
-        // Global Liquid Glass transparency control updates all glass surfaces directly via LKGlobalGlassThemeController;
-        // avoid triggering redundant full-screen UIButton/surface rebuild loops during drag.
+        // Global Liquid Glass transparency control with live scrollable Personal Profile preview;
+        // updates all glass surfaces directly via LKGlobalGlassThemeController without full-screen rebuild churn.
         body.addArrangedSubview(globalGlassOpacityControl)
 
         let bgSeg = UISegmentedControl(items: DemoBackdropPreset.allCases.map(\.displayName))
@@ -357,6 +359,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
             self.backdropPreset = preset
             self.backdropView.setCustomPhotoWallpaper(nil)
             self.backdropView.apply(preset: preset)
+            self.syncBackdropToOpacityPreview()
             self.refreshAllEnvironment()
         }, for: .valueChanged)
         body.addArrangedSubview(labeledRow("内置程序化画布（未选相册壁纸时）", control: bgSeg))
@@ -432,7 +435,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
                     maxPixelDimension: max(1600, maxDim)
                 ) else { return }
                 self.backdropView.setCustomPhotoWallpaper(image)
-                self.globalGlassOpacityControl.updatePreviewImage(image)
+                self.syncBackdropToOpacityPreview()
                 self.refreshBackdropDependentContrast()
             }
         }
@@ -440,9 +443,9 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
 
     private func clearCustomPhotoWallpaper() {
         backdropView.setCustomPhotoWallpaper(nil)
-        globalGlassOpacityControl.updatePreviewImage(nil)
         backdropView.apply(preset: backdropPreset)
         DemoWallpaperStorage.clearSaved()
+        syncBackdropToOpacityPreview()
         refreshBackdropDependentContrast()
     }
 
@@ -453,9 +456,16 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
                 return
             }
             self.backdropView.setCustomPhotoWallpaper(image)
-            self.globalGlassOpacityControl.updatePreviewImage(image)
+            self.syncBackdropToOpacityPreview()
             self.refreshBackdropDependentContrast()
         }
+    }
+
+    private func syncBackdropToOpacityPreview() {
+        globalGlassOpacityControl.updateBackdrop(
+            image: backdropView.currentPhotoImage,
+            parameters: backdropView.renderParameters
+        )
     }
 
     // MARK: - Wiring & Triggers
@@ -629,6 +639,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
         }
 
         refreshBackdropDependentContrast()
+        syncBackdropToOpacityPreview()
         refreshStatusSummaryText()
     }
 

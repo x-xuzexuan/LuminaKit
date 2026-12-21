@@ -231,4 +231,49 @@ final class GlassInteractionAndMaterialTests: XCTestCase {
             }
         }
     }
+
+    func testProfilePreviewBackdropAndAdaptiveInkResolver() {
+        // Dimming scales effective 3-zone luminance proportionally.
+        let brightParams = LKBackdropRenderParameters(
+            hasCustomImage: false,
+            fallbackPalette: .brightPainterly,
+            blurStrength: 0.35,
+            dimmingStrength: 0.50
+        )
+        XCTAssertEqual(brightParams.effectiveZoneLuminance.topChrome, 0.42, accuracy: 0.001)
+        XCTAssertEqual(brightParams.effectiveZoneLuminance.middleContent, 0.40, accuracy: 0.001)
+
+        // Bright wallpaper + pure transparent glass (alpha 0) -> dark ink for crisp legibility.
+        let clearOnBright = LKPreviewAdaptiveInkResolver.resolveGlassInkPolarity(
+            backdropLuminance: 0.85,
+            glassTintAlpha: 0.0,
+            isDarkGlassTint: true,
+            current: .lightInkOnDarkGlass
+        )
+        XCTAssertEqual(clearOnBright, .darkInkOnLightGlass)
+
+        // Bright wallpaper + heavy Dark Mode tinted glass (0% transparency, alpha 0.74) -> switches back to white ink!
+        let heavyDarkOnBright = LKPreviewAdaptiveInkResolver.resolveGlassInkPolarity(
+            backdropLuminance: 0.85,
+            glassTintAlpha: 0.74,
+            isDarkGlassTint: true,
+            current: .darkInkOnLightGlass
+        )
+        XCTAssertEqual(heavyDarkOnBright, .lightInkOnDarkGlass)
+
+        // Dark wallpaper + heavy Light Mode tinted glass (0% transparency, alpha 0.72) -> switches to dark ink!
+        let heavyLightOnDark = LKPreviewAdaptiveInkResolver.resolveGlassInkPolarity(
+            backdropLuminance: 0.14,
+            glassTintAlpha: 0.72,
+            isDarkGlassTint: false,
+            current: .lightInkOnDarkGlass
+        )
+        XCTAssertEqual(heavyLightOnDark, .darkInkOnLightGlass)
+
+        // Clean-room profile snapshot provides 4 stat columns, 6 tabs, and >= 9 works for smooth vertical scroll preview.
+        let snapshot = LKProfilePreviewSnapshot.cleanRoomDefault
+        XCTAssertEqual(snapshot.stats.count, 4)
+        XCTAssertEqual(snapshot.tabs.count, 6)
+        XCTAssertGreaterThanOrEqual(snapshot.works.count, 9)
+    }
 }
