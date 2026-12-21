@@ -18,6 +18,7 @@ public final class LKLiquidGlassDockView: UIView {
     public var onSelectTab: ((LKHostTabKind) -> Void)?
     public var onTapSearch: (() -> Void)?
     public var onTapSettings: (() -> Void)?
+    public var onDiagnosticEvent: ((String) -> Void)?
 
     /// Coordinate-aligned native `UITouch` redirect hook used when a host tab is backed by a
     /// `UITapGestureRecognizer` or custom responder instead of a real target-action `UIControl`.
@@ -235,6 +236,9 @@ public final class LKLiquidGlassDockView: UIView {
         nativeVC.onTapSearch = { [weak self] in
             self?.onTapSearch?()
         }
+        nativeVC.onDiagnosticEvent = { [weak self] msg in
+            self?.onDiagnosticEvent?(msg)
+        }
         nativeVC.view.translatesAutoresizingMaskIntoConstraints = false
         nativeVC.setSelectedKind(selectedTab)
         nativeVC.setBadges(friends: lastFriendsBadge, messages: lastMessagesBadge)
@@ -247,6 +251,9 @@ public final class LKLiquidGlassDockView: UIView {
             nativeVC.view.bottomAnchor.constraint(equalTo: bottomAnchor),
             nativeVC.view.heightAnchor.constraint(equalToConstant: 128),
         ])
+        // Drive UIKit appearance transition cleanly on the detached UITabBarController so delegate hooks stay live.
+        nativeVC.beginAppearanceTransition(true, animated: false)
+        nativeVC.endAppearanceTransition()
         nativeDockControllerStorage = nativeVC
     }
 

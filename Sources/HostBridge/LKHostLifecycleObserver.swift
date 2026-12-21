@@ -86,8 +86,40 @@ public final class LKHostLifecycleObserver {
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWindowBecameVisible),
+            name: UIWindow.didBecomeVisibleNotification,
+            object: nil
+        )
         scheduleInspection()
+        scheduleColdLaunchShieldBurst()
         return true
+    }
+
+    public func recordActionDiagnostic(_ text: String) {
+        tabBarAdapter.recordActionDiagnostic(text)
+        diagnosticSnapshot.lastActionDiagnostic = text
+    }
+
+    private func scheduleColdLaunchShieldBurst() {
+        // Early scans ensure the host bar is permanently shielded BEFORE cold-start finishes rendering.
+        let delays: [TimeInterval] = [0.05, 0.15, 0.35, 0.70, 1.20, 2.00]
+        for delay in delays {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.isInstalled else { return }
+                if !self.tabBarAdapter.snapshot.mode.isBound {
+                    self.performInspection()
+                } else {
+                    LKHostTabBarSuppressor.shared.reinforceIfNeeded()
+                }
+            }
+        }
+    }
+
+    @objc private func handleWindowBecameVisible() {
+        guard isInstalled else { return }
+        scheduleInspection()
     }
 
     public func teardownScrollObserver() {
@@ -167,7 +199,8 @@ public final class LKHostLifecycleObserver {
             friendsUnreadCount: tabSnapshot.friendsUnreadCount,
             messagesUnreadCount: tabSnapshot.messagesUnreadCount,
             isHostHookInstalled: isInstalled,
-            hostSDKInfo: hostSDKSummary
+            hostSDKInfo: hostSDKSummary,
+            lastActionDiagnostic: tabBarAdapter.lastActionDiagnostic
         )
 
         attachPrimaryScrollObserverIfAppropriate(for: leafVC, scope: scope)
@@ -354,13 +387,23 @@ public final class LKHostLifecycleObserver {
 
 private extension UIViewController {
     static func lk_installLifecycleObserverOnce() {
-        let originalSel = #selector(UIViewController.viewDidAppear(_:))
-        let swizzledSel = #selector(UIViewController.lk_swizzled_viewDidAppear(_:))
-        guard let originalMethod = class_getInstanceMethod(UIViewController.self, originalSel),
-              let swizzledMethod = class_getInstanceMethod(UIViewController.self, swizzledSel) else {
-            return
+        let pairs: [(Selector, Selector)] = [
+            (#selector(UIViewController.viewWillAppear(_:)), #selector(UIViewController.lk_swizzled_viewWillAppear(_:))),
+            (#selector(UIViewController.viewDidAppear(_:)), #selector(UIViewController.lk_swizzled_viewDidAppear(_:))),
+        ]
+        for (originalSel, swizzledSel) in pairs {
+            guard let originalMethod = class_getInstanceMethod(UIViewController.self, originalSel),
+                  let swizzledMethod = class_getInstanceMethod(UIViewController.self, swizzledSel) else {
+                continue
+            }
+            method_exchangeImplementations(originalMethod, swizzledMethod)
         }
-        method_exchangeImplementations(originalMethod, swizzledMethod)
+    }
+
+    @objc func lk_swizzled_viewWillAppear(_ animated: Bool) {
+        // Always execute original host implementation first.
+        lk_swizzled_viewWillAppear(animated)
+        LKHostLifecycleObserver.shared.notifyViewControllerDidAppear(self)
     }
 
     @objc func lk_swizzled_viewDidAppear(_ animated: Bool) {

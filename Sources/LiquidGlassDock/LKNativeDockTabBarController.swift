@@ -26,12 +26,16 @@ public final class LKNativeDockPlaceholderViewController: UIViewController {
 public final class LKNativeDockTabBarController: UITabBarController, UITabBarControllerDelegate {
     public var onSelectTab: ((LKHostTabKind) -> Void)?
     public var onTapSearch: (() -> Void)?
+    public var onDiagnosticEvent: ((String) -> Void)?
 
     private var kindTabs: [LKHostTabKind: UITab] = [:]
     private var tabToKind: [ObjectIdentifier: LKHostTabKind] = [:]
     private var searchTab: UISearchTab?
+    private var selectedTabObservation: NSKeyValueObservation?
     private var isProgrammaticSync = false
     private var currentShowLabels = true
+    private var lastDispatchedKind: LKHostTabKind?
+    private var lastDispatchedTimestamp: TimeInterval = -1
 
     public init(showLabels: Bool = true) {
         self.currentShowLabels = showLabels
@@ -86,6 +90,18 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
         if let homeTab = kindTabs[.home] {
             selectedTab = homeTab
         }
+
+        // Dual-path selection fallback: guarantees tab switches fire even if a detached
+        // UITabBarController misses `didSelectTab:previousTab:` on drag-scrub release.
+        selectedTabObservation = observe(\.selectedTab, options: [.old, .new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isProgrammaticSync, let current = self.selectedTab else { return }
+                if let search = self.searchTab, current === search { return }
+                if let kind = self.tabToKind[ObjectIdentifier(current)] {
+                    self.dispatchUserSelection(kind, source: "kvo")
+                }
+            }
+        }
     }
 
     public func setShowsLabels(_ showLabels: Bool) {
@@ -132,6 +148,7 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
 
     public func tabBarController(_ tabBarController: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
         if let searchTab, tab === searchTab {
+            onDiagnosticEvent?("native:searchShouldSelect")
             // Forward straight to host Search without opening an empty system search field overlay.
             onTapSearch?()
             return false
@@ -148,6 +165,17 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
               let kind = tabToKind[ObjectIdentifier(selectedTab)] else {
             return
         }
+        dispatchUserSelection(kind, source: "didSelectTab")
+    }
+
+    private func dispatchUserSelection(_ kind: LKHostTabKind, source: String) {
+        let now = CACurrentMediaTime()
+        if lastDispatchedKind == kind && (now - lastDispatchedTimestamp) < 0.08 {
+            return
+        }
+        lastDispatchedKind = kind
+        lastDispatchedTimestamp = now
+        onDiagnosticEvent?("native:\(source)(\(kind.displayTitle))")
         onSelectTab?(kind)
     }
 }

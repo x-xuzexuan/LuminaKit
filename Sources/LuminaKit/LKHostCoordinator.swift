@@ -82,8 +82,14 @@ public final class LKHostCoordinator {
         dockView.translatesAutoresizingMaskIntoConstraints = false
         dockView.onSelectTab = { [weak self] kind in
             guard let self else { return }
+            let src = self.lifecycle.tabBarAdapter.lastActionDiagnostic
             self.dockView.setScrollHidden(false, animated: true)
             let switched = self.lifecycle.tabBarAdapter.selectTab(kind)
+            if src.hasPrefix("native:") {
+                self.lifecycle.recordActionDiagnostic("\(src) -> \(self.lifecycle.tabBarAdapter.lastActionDiagnostic)")
+            } else {
+                self.lifecycle.recordActionDiagnostic(self.lifecycle.tabBarAdapter.lastActionDiagnostic)
+            }
             if switched {
                 self.lifecycle.scheduleInspection()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
@@ -113,10 +119,19 @@ public final class LKHostCoordinator {
         }
         dockView.onTapSearch = { [weak self] in
             guard let self else { return }
+            let src = self.lifecycle.tabBarAdapter.lastActionDiagnostic
             _ = self.lifecycle.tabBarAdapter.triggerHostSearch(in: self.lifecycle.activeKeyWindow())
+            if src.hasPrefix("native:") {
+                self.lifecycle.recordActionDiagnostic("\(src) -> \(self.lifecycle.tabBarAdapter.lastActionDiagnostic)")
+            } else {
+                self.lifecycle.recordActionDiagnostic(self.lifecycle.tabBarAdapter.lastActionDiagnostic)
+            }
         }
         dockView.onTapSettings = { [weak self] in
             self?.presentUnifiedSettings()
+        }
+        dockView.onDiagnosticEvent = { [weak self] msg in
+            self?.lifecycle.recordActionDiagnostic(msg)
         }
     }
 
@@ -199,6 +214,13 @@ public final class LKHostCoordinator {
         // While our own Settings sheet is visible, keep the Liquid Glass dock & hidden host bar untouched
         // strictly BELOW the sheet's actual modal container view (and above Douyin's root container).
         if isSettingsPresented {
+            if LKHostBarSuppressionPolicy.shouldSuppressHostTabBar(
+                masterEnabled: config.masterEnabled,
+                glassDockEnabled: config.glassDockEnabled,
+                isHostBarBound: tabSnapshot.mode.isBound
+            ) {
+                lifecycle.tabBarAdapter.setHostTabBarHidden(true)
+            }
             if let window {
                 ensureDockMounted(in: window, modalVC: activeModalVC)
             }
@@ -224,10 +246,22 @@ public final class LKHostCoordinator {
 
         let isRootTabScreen = (scope == .homeFeed || scope == .messages || scope == .profileSelf)
             || (scope == .other && tabSnapshot.selectedTab == .friends && !isPushedOrModal(leafVC))
-        let shouldShowDock = config.glassDockEnabled && tabSnapshot.mode.isBound && isRootTabScreen
+        let shouldSuppressHostBar = LKHostBarSuppressionPolicy.shouldSuppressHostTabBar(
+            masterEnabled: config.masterEnabled,
+            glassDockEnabled: config.glassDockEnabled,
+            isHostBarBound: tabSnapshot.mode.isBound
+        )
+        let shouldShowDock = shouldSuppressHostBar && isRootTabScreen
+
+        // Keep the host bar permanently suppressed even while modals/Camera/pushed pages sit above it,
+        // so dismissing Camera never flashes the native 5-slot bar back onto screen!
+        if shouldSuppressHostBar {
+            lifecycle.tabBarAdapter.setHostTabBarHidden(true)
+        } else {
+            lifecycle.tabBarAdapter.restoreHostTabBarIfNeeded()
+        }
 
         if shouldShowDock {
-            lifecycle.tabBarAdapter.setHostTabBarHidden(true)
             dockView.setRenderStyle(config.dockRenderStyle)
             dockView.setShowsLabels(config.dockShowLabels)
             dockView.setDockBarVisible(true)
@@ -243,7 +277,6 @@ public final class LKHostCoordinator {
                 dockView.setScrollHidden(false, animated: true)
             }
         } else {
-            lifecycle.tabBarAdapter.restoreHostTabBarIfNeeded()
             dockView.setDockBarVisible(false)
             dockView.setScrollHidden(false, animated: false)
         }

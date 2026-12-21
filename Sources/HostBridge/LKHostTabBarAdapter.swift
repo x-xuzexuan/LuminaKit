@@ -83,6 +83,7 @@ public struct LKHostTabBarSnapshot: Equatable, Sendable {
 public final class LKHostTabBarAdapter {
     private struct CustomTabBinding {
         weak var labelView: UIView?
+        weak var slotRoot: UIView?
         weak var rawTouchTarget: UIView?
         weak var controlTarget: UIControl?
         weak var collectionView: UICollectionView?
@@ -117,8 +118,13 @@ public final class LKHostTabBarAdapter {
     private weak var lastRedirectView: UIView?
 
     public private(set) var snapshot: LKHostTabBarSnapshot = .unbound
+    public private(set) var lastActionDiagnostic: String = "无"
 
     public init() {}
+
+    public func recordActionDiagnostic(_ text: String) {
+        lastActionDiagnostic = text
+    }
 
     /// Whether any bound custom tab uses coordinate-aligned native `UITouch` redirect.
     private var needsDirectTouchRedirectForTabs: Bool {
@@ -189,12 +195,15 @@ public final class LKHostTabBarAdapter {
 
             let barFrame = untransformedFrame(of: match.container, in: window)
             let ancestorInfo = ancestorInteractionSummary(from: match.container, upTo: window)
-            let header = "bar=\(shortClassName(match.container))(y=\(Int(barFrame.minY)),h=\(Int(barFrame.height)),a=\(String(format: "%.3f", match.container.alpha)),ue=\(match.container.isUserInteractionEnabled ? 1 : 0),ancOK=\(ancestorInfo ? 1 : 0))"
+            let sup = LKHostTabBarSuppressor.shared
+            let totalCtrls = countAllActionableControls(in: match.container)
+            let header = "bar=\(shortClassName(match.container))(y=\(Int(barFrame.minY)),h=\(Int(barFrame.height)),a=\(String(format: "%.3f", match.container.alpha)),hid=\(match.container.isHidden ? 1 : 0),ue=\(match.container.isUserInteractionEnabled ? 1 : 0),ancOK=\(ancestorInfo ? 1 : 0),sup=\(sup.isSuppressing ? 1 : 0)/blk=\(sup.isBlockingHitTest ? 1 : 0),ctrls=\(totalCtrls))"
             let detailsParts = LKHostTabKind.allCases.compactMap { kind -> String? in
                 guard let b = match.bindings[kind] else { return nil }
                 return "\(kind.displayTitle):\(b.diagnosticTag)"
             }
-            let tabVCNote = effectiveTabVC.map { "TabVC=\(shortClassName($0))(\($0.viewControllers?.count ?? 0),sel=\($0.selectedIndex))" } ?? "TabVC=none"
+            let itemCount = effectiveTabVC?.tabBar.items?.count ?? 0
+            let tabVCNote = effectiveTabVC.map { "TabVC=\(shortClassName($0))(\($0.viewControllers?.count ?? 0),items=\(itemCount),sel=\($0.selectedIndex))" } ?? "TabVC=none"
 
             snapshot = LKHostTabBarSnapshot(
                 mode: .customBottomStrip,
@@ -242,20 +251,13 @@ public final class LKHostTabBarAdapter {
 
         if hidden {
             if !isHostBarCurrentlyHidden {
-                savedHostBarAlpha = targetView.alpha
+                savedHostBarAlpha = targetView.alpha > 0.02 ? targetView.alpha : 1.0
                 savedHostBarHidden = targetView.isHidden
                 savedHostBarInteraction = targetView.isUserInteractionEnabled
                 savedContainerTransform = targetView.transform
                 isHostBarCurrentlyHidden = true
             }
-            if needsDirectTouchRedirectForTabs {
-                targetView.alpha = LKTabBarAlignmentMath.invisibleTouchAliveAlpha
-                targetView.isHidden = false
-                targetView.isUserInteractionEnabled = true
-            } else {
-                targetView.alpha = 0.001
-                targetView.isUserInteractionEnabled = false
-            }
+            LKHostTabBarSuppressor.shared.suppress(targetView, blockHitTest: !needsDirectTouchRedirectForTabs)
         } else {
             restoreHostTabBarIfNeeded()
         }
@@ -263,6 +265,7 @@ public final class LKHostTabBarAdapter {
 
     public func restoreHostTabBarIfNeeded() {
         resetContainerAlignmentImmediately()
+        LKHostTabBarSuppressor.shared.restore()
         guard isHostBarCurrentlyHidden else { return }
         if let bar = standardTabBarController?.tabBar, snapshot.mode == .standardUITabBar {
             bar.alpha = savedHostBarAlpha
@@ -303,18 +306,20 @@ public final class LKHostTabBarAdapter {
         }
 
         // Keep container invisible yet touch-eligible (alpha = 0.012 > 0.01).
-        container.alpha = max(container.alpha, LKTabBarAlignmentMath.invisibleTouchAliveAlpha)
-        container.isHidden = false
-        container.isUserInteractionEnabled = true
+        let alignedHit = LKHostTabBarSuppressor.shared.withProgrammaticBypass { () -> UIView? in
+            container.alpha = max(container.alpha, LKTabBarAlignmentMath.invisibleTouchAliveAlpha)
+            container.isHidden = false
+            container.isUserInteractionEnabled = true
 
-        // Reset any previous alignment transform before computing exact untransformed delta.
-        container.transform = savedContainerTransform
-        let slotCenterInWindow = container.convert(binding.slotCenterInContainer, to: window)
-        let delta = LKTabBarAlignmentMath.translationDelta(fromHostSlotCenter: slotCenterInWindow, toTouchPoint: windowPoint)
-        container.transform = savedContainerTransform.translatedBy(x: delta.x, y: delta.y)
+            // Reset any previous alignment transform before computing exact untransformed delta.
+            container.transform = savedContainerTransform
+            let slotCenterInWindow = container.convert(binding.slotCenterInContainer, to: window)
+            let delta = LKTabBarAlignmentMath.translationDelta(fromHostSlotCenter: slotCenterInWindow, toTouchPoint: windowPoint)
+            container.transform = savedContainerTransform.translatedBy(x: delta.x, y: delta.y)
 
-        let pointInContainer = container.convert(windowPoint, from: window)
-        let alignedHit = container.hitTest(pointInContainer, with: event) ?? binding.rawTouchTarget
+            let pointInContainer = container.convert(windowPoint, from: window)
+            return container.hitTest(pointInContainer, with: event) ?? binding.rawTouchTarget
+        }
 
         lastRedirectTimestamp = ts
         lastRedirectTab = kind
@@ -344,26 +349,33 @@ public final class LKHostTabBarAdapter {
         }
     }
 
-    /// Forwards a tap from `LKLiquidGlassDockView` programmatically via verified `UITabBarController`,
-    /// action-bearing `UIControl`, `UICollectionView`, or `accessibilityActivate()`.
+    /// Forwards a tap from `LKLiquidGlassDockView` programmatically via verified `UIControl`,
+    /// `UICollectionView`, `UITabBarController` (`shouldSelect` + `selectedIndex` + `selectedViewController`
+    /// + `didSelect` + `UITabBarDelegate`), or `accessibilityActivate()`.
     @discardableResult
     public func selectTab(_ kind: LKHostTabKind) -> Bool {
         switch snapshot.mode {
         case .standardUITabBar:
             guard let tabVC = standardTabBarController, let targetIndex = standardTabIndexMap[kind] else {
+                recordActionDiagnostic("tab=\(kind.displayTitle) err=stdUnbound")
                 return false
             }
-            selectStandardTab(tabVC: tabVC, index: targetIndex)
+            let trace = selectStandardTab(tabVC: tabVC, index: targetIndex)
             snapshot.selectedTab = kind
+            recordActionDiagnostic("tab=\(kind.displayTitle) std \(trace)")
             return true
 
         case .customBottomStrip:
-            guard let binding = customBindings[kind] else { return false }
+            guard let binding = customBindings[kind] else {
+                recordActionDiagnostic("tab=\(kind.displayTitle) err=noBinding")
+                return false
+            }
 
             // 1. Verified UIControl with real targets / UIAction handlers.
             if let control = binding.controlTarget, fireVerifiedControl(control, inside: customBarContainer) {
                 inferredCustomSelectedTab = kind
                 snapshot.selectedTab = kind
+                recordActionDiagnostic("tab=\(kind.displayTitle) path=Ctrl(\(shortClassName(control)))")
                 return true
             }
 
@@ -373,28 +385,48 @@ public final class LKHostTabBarAdapter {
                 cv.delegate?.collectionView?(cv, didSelectItemAt: indexPath)
                 inferredCustomSelectedTab = kind
                 snapshot.selectedTab = kind
+                recordActionDiagnostic("tab=\(kind.displayTitle) path=CV(\(indexPath.section):\(indexPath.item))")
                 return true
             }
 
-            // 3. Backing UITabBarController index mapping.
+            // 3. Backing UITabBarController index mapping + UITabBarDelegate + accessibility fallback.
             if let tabVC = standardTabBarController, let idx = binding.mappedTabBarIndex {
-                selectStandardTab(tabVC: tabVC, index: idx)
+                let trace = selectStandardTab(tabVC: tabVC, index: idx)
+                let accHit = triggerAccessibilityActivate(on: binding)
                 inferredCustomSelectedTab = kind
                 snapshot.selectedTab = kind
+                recordActionDiagnostic("tab=\(kind.displayTitle) path=TabVC[\(idx)] \(trace) acc=\(accHit)")
                 return true
             }
 
             // 4. Last-resort accessibilityActivate() on the slot view if supported.
-            if let target = binding.rawTouchTarget, target.accessibilityActivate() {
+            let accHit = triggerAccessibilityActivate(on: binding)
+            if accHit != "0" {
                 inferredCustomSelectedTab = kind
                 snapshot.selectedTab = kind
+                recordActionDiagnostic("tab=\(kind.displayTitle) path=Acc(\(accHit))")
                 return true
             }
+            recordActionDiagnostic("tab=\(kind.displayTitle) path=MISS(\(binding.diagnosticTag))")
             return false
 
         case .unavailable:
+            recordActionDiagnostic("tab=\(kind.displayTitle) err=unavailable")
             return false
         }
+    }
+
+    private func triggerAccessibilityActivate(on binding: CustomTabBinding) -> String {
+        if let raw = binding.rawTouchTarget, raw.accessibilityActivate() {
+            return "raw:\(shortClassName(raw))"
+        }
+        if let root = binding.slotRoot, root !== binding.rawTouchTarget, root.accessibilityActivate() {
+            return "slot:\(shortClassName(root))"
+        }
+        if let lbl = binding.labelView, lbl !== binding.rawTouchTarget, lbl.accessibilityActivate() {
+            return "lbl:\(shortClassName(lbl))"
+        }
+        return "0"
     }
 
     /// Direct native `UITouch` redirect for the active screen's top Search button when not backed by a real `UIControl`.
@@ -415,28 +447,64 @@ public final class LKHostTabBarAdapter {
     /// Safely locates and invokes the active screen's native Search button (top chrome region, y <= 170pt).
     @discardableResult
     public func triggerHostSearch(in window: UIWindow?) -> Bool {
-        guard let window else { return false }
-        for candidate in collectTopSearchCandidates(in: window) {
+        guard let window else {
+            recordActionDiagnostic("search err=noWindow")
+            return false
+        }
+        let candidates = collectTopSearchCandidates(in: window)
+        for candidate in candidates {
             if let control = findVerifiedActionableControl(around: candidate, stoppingAt: window),
                fireVerifiedControl(control, inside: nil) {
+                recordActionDiagnostic("search path=Ctrl(\(shortClassName(control)))")
                 return true
             }
             if candidate.accessibilityActivate() {
+                recordActionDiagnostic("search path=Acc(\(shortClassName(candidate)))")
+                return true
+            }
+            if let parent = candidate.superview, parent !== window, parent.accessibilityActivate() {
+                recordActionDiagnostic("search path=ParentAcc(\(shortClassName(parent)))")
                 return true
             }
         }
+        recordActionDiagnostic("search path=MISS(cands=\(candidates.count))")
         return false
     }
 
     // MARK: - Private Discovery & Strict Validation Helpers
 
-    private func selectStandardTab(tabVC: UITabBarController, index: Int) {
-        if tabVC.selectedIndex != index {
-            tabVC.selectedIndex = index
-            if let targetVC = tabVC.viewControllers?[safe: index] {
-                tabVC.delegate?.tabBarController?(tabVC, didSelect: targetVC)
+    private func selectStandardTab(tabVC: UITabBarController, index: Int) -> String {
+        let prevIndex = tabVC.selectedIndex
+        let prevVC = tabVC.selectedViewController
+        let targetVC = tabVC.viewControllers?[safe: index]
+        var shouldSel = "nil"
+        var didSel = 0
+        var barItemSel = 0
+
+        if let targetVC {
+            if let allowed = tabVC.delegate?.tabBarController?(tabVC, shouldSelect: targetVC) {
+                shouldSel = allowed ? "1" : "0"
             }
         }
+        if tabVC.selectedIndex != index {
+            tabVC.selectedIndex = index
+        }
+        if let targetVC, tabVC.selectedViewController !== targetVC {
+            tabVC.selectedViewController = targetVC
+        }
+        if let targetVC, let delegate = tabVC.delegate {
+            delegate.tabBarController?(tabVC, didSelect: targetVC)
+            didSel = 1
+        }
+        if let item = tabVC.tabBar.items?[safe: index] {
+            tabVC.tabBar.selectedItem = item
+            if let barDelegate = tabVC.tabBar.delegate {
+                barDelegate.tabBar?(tabVC.tabBar, didSelect: item)
+                barItemSel = 1
+            }
+        }
+        let vcChanged = (prevVC !== tabVC.selectedViewController) ? 1 : 0
+        return "prev=\(prevIndex)->\(tabVC.selectedIndex) vcChg=\(vcChanged) should=\(shouldSel) did=\(didSel) barItem=\(barItemSel)"
     }
 
     private func controlHasRealAction(_ control: UIControl) -> Bool {
@@ -455,39 +523,41 @@ public final class LKHostTabBarAdapter {
 
     private func fireVerifiedControl(_ control: UIControl, inside container: UIView?) -> Bool {
         guard controlHasRealAction(control) else { return false }
-        let prevContainerInteraction = container?.isUserInteractionEnabled
-        let prevControlInteraction = control.isUserInteractionEnabled
-        container?.isUserInteractionEnabled = true
-        control.isUserInteractionEnabled = true
+        return LKHostTabBarSuppressor.shared.withProgrammaticBypass {
+            let prevContainerInteraction = container?.isUserInteractionEnabled
+            let prevControlInteraction = control.isUserInteractionEnabled
+            container?.isUserInteractionEnabled = true
+            control.isUserInteractionEnabled = true
 
-        let registered = control.allControlEvents
-        var didFire = false
-        if registered.contains(.touchUpInside) {
-            control.sendActions(for: .touchUpInside)
-            didFire = true
-        } else if registered.contains(.primaryActionTriggered) {
-            control.sendActions(for: .primaryActionTriggered)
-            didFire = true
-        } else if registered.contains(.touchDown) {
-            control.sendActions(for: .touchDown)
-            didFire = true
-        } else if registered.contains(.valueChanged) {
-            control.sendActions(for: .valueChanged)
-            didFire = true
-        } else if registered.rawValue != 0 {
-            control.sendActions(for: registered)
-            didFire = true
-        } else {
-            // UIAction-backed control without legacy target-action events
-            control.sendActions(for: .touchUpInside)
-            didFire = true
-        }
+            let registered = control.allControlEvents
+            var didFire = false
+            if registered.contains(.touchUpInside) {
+                control.sendActions(for: .touchUpInside)
+                didFire = true
+            } else if registered.contains(.primaryActionTriggered) {
+                control.sendActions(for: .primaryActionTriggered)
+                didFire = true
+            } else if registered.contains(.touchDown) {
+                control.sendActions(for: .touchDown)
+                didFire = true
+            } else if registered.contains(.valueChanged) {
+                control.sendActions(for: .valueChanged)
+                didFire = true
+            } else if registered.rawValue != 0 {
+                control.sendActions(for: registered)
+                didFire = true
+            } else {
+                // UIAction-backed control without legacy target-action events
+                control.sendActions(for: .touchUpInside)
+                didFire = true
+            }
 
-        control.isUserInteractionEnabled = prevControlInteraction
-        if let prevContainerInteraction {
-            container?.isUserInteractionEnabled = prevContainerInteraction
+            control.isUserInteractionEnabled = prevControlInteraction
+            if let prevContainerInteraction {
+                container?.isUserInteractionEnabled = prevContainerInteraction
+            }
+            return didFire
         }
-        return didFire
     }
 
     private func findTabBarController(from vc: UIViewController, depth: Int = 0) -> UITabBarController? {
@@ -536,7 +606,7 @@ public final class LKHostTabBarAdapter {
         var bestDepth = -1
 
         func walk(_ view: UIView, depth: Int) {
-            guard depth < 14, !view.isHidden, view.alpha > 0.0 || view === customBarContainer else { return }
+            guard depth < 14, (view === customBarContainer || (!view.isHidden && view.alpha > 0.0)) else { return }
             if shortClassName(view).hasPrefix("LK") { return }
 
             let frameInWindow = untransformedFrame(of: view, in: window)
@@ -577,77 +647,120 @@ public final class LKHostTabBarAdapter {
         in container: UIView,
         backingTabVC: UITabBarController?
     ) -> [LKHostTabKind: CustomTabBinding] {
-        let prevAlpha = container.alpha
-        let prevHidden = container.isHidden
-        let prevInteraction = container.isUserInteractionEnabled
-        let prevTransform = container.transform
-        container.alpha = 1.0
-        container.isHidden = false
-        container.isUserInteractionEnabled = true
-        container.transform = savedContainerTransform
+        return LKHostTabBarSuppressor.shared.withProgrammaticBypass {
+            let prevAlpha = container.alpha
+            let prevHidden = container.isHidden
+            let prevInteraction = container.isUserInteractionEnabled
+            let prevTransform = container.transform
+            // Keep alpha at 0.02 (never 1.0!) so hitTest stays active without any 1-frame flash.
+            container.alpha = 0.02
+            container.isHidden = false
+            container.isUserInteractionEnabled = true
+            container.transform = savedContainerTransform
 
-        defer {
-            container.alpha = prevAlpha
-            container.isHidden = prevHidden
-            container.isUserInteractionEnabled = prevInteraction
-            container.transform = prevTransform
-        }
-
-        let sortedKinds = labelViews.keys.sorted { lhs, rhs in
-            guard let lv = labelViews[lhs], let rv = labelViews[rhs] else { return lhs.rawValue < rhs.rawValue }
-            let lx = lv.convert(CGPoint(x: lv.bounds.midX, y: lv.bounds.midY), to: container).x
-            let rx = rv.convert(CGPoint(x: rv.bounds.midX, y: rv.bounds.midY), to: container).x
-            return lx < rx
-        }
-        let tabVCCount = backingTabVC?.viewControllers?.count ?? 0
-
-        var result: [LKHostTabKind: CustomTabBinding] = [:]
-        for (orderIdx, kind) in sortedKinds.enumerated() {
-            guard let labelView = labelViews[kind] else { continue }
-            let centerInContainer = labelView.convert(
-                CGPoint(x: labelView.bounds.midX, y: labelView.bounds.midY),
-                to: container
-            )
-
-            let hitView = container.hitTest(centerInContainer, with: nil)
-            let slotRoot = nearestTabSlotView(from: hitView ?? labelView, stoppingAt: container)
-            let control = findVerifiedActionableControl(around: hitView ?? labelView, stoppingAt: container)
-                ?? findVerifiedActionableControl(around: labelView, stoppingAt: container)
-                ?? findVerifiedActionableControlInSubtree(of: slotRoot, maxDepth: 4)
-            let cvPair = findCollectionCell(from: hitView ?? labelView, stoppingAt: container)
-            let rawTouch = hitView ?? slotRoot
-
-            var mappedIndex: Int?
-            if tabVCCount == 4 && orderIdx < 4 {
-                mappedIndex = orderIdx
-            } else if tabVCCount == 5 && sortedKinds.count == 4 {
-                mappedIndex = orderIdx < 2 ? orderIdx : (orderIdx + 1)
+            defer {
+                container.alpha = prevAlpha
+                container.isHidden = prevHidden
+                container.isUserInteractionEnabled = prevInteraction
+                container.transform = prevTransform
             }
 
-            let grCount = countTapRecognizers(from: rawTouch, stoppingAt: container)
-            let diagTag: String
-            if let control {
-                diagTag = "Ctrl(\(shortClassName(control)),ev=\(control.allControlEvents.rawValue),t=\(control.allTargets.count))"
-            } else if let (_, ip) = cvPair {
-                diagTag = "CV(\(ip.section):\(ip.item))"
-            } else if let idx = mappedIndex {
-                diagTag = "TabVC[\(idx)]"
-            } else {
-                diagTag = "AlignRedirect(\(shortClassName(rawTouch)),x=\(Int(centerInContainer.x)),gr=\(grCount))"
+            let sortedKinds = labelViews.keys.sorted { lhs, rhs in
+                guard let lv = labelViews[lhs], let rv = labelViews[rhs] else { return lhs.rawValue < rhs.rawValue }
+                let lx = lv.convert(CGPoint(x: lv.bounds.midX, y: lv.bounds.midY), to: container).x
+                let rx = rv.convert(CGPoint(x: rv.bounds.midX, y: rv.bounds.midY), to: container).x
+                return lx < rx
             }
+            let tabVCCount = backingTabVC?.viewControllers?.count ?? 0
 
-            result[kind] = CustomTabBinding(
-                labelView: labelView,
-                rawTouchTarget: rawTouch,
-                controlTarget: control,
-                collectionView: cvPair?.0,
-                collectionIndexPath: cvPair?.1,
-                mappedTabBarIndex: mappedIndex,
-                slotCenterInContainer: centerInContainer,
-                diagnosticTag: diagTag
-            )
+            var result: [LKHostTabKind: CustomTabBinding] = [:]
+            for (orderIdx, kind) in sortedKinds.enumerated() {
+                guard let labelView = labelViews[kind] else { continue }
+                let centerInContainer = labelView.convert(
+                    CGPoint(x: labelView.bounds.midX, y: labelView.bounds.midY),
+                    to: container
+                )
+
+                let hitView = container.hitTest(centerInContainer, with: nil)
+                let slotRoot = nearestTabSlotView(from: hitView ?? labelView, stoppingAt: container)
+                let control = findVerifiedActionableControl(around: hitView ?? labelView, stoppingAt: container)
+                    ?? findVerifiedActionableControl(around: labelView, stoppingAt: container)
+                    ?? findVerifiedActionableControlInSubtree(of: slotRoot, maxDepth: 6)
+                    ?? findActionableControlInXBand(in: container, aroundX: centerInContainer.x)
+                let cvPair = findCollectionCell(from: hitView ?? labelView, stoppingAt: container)
+                let rawTouch = hitView ?? slotRoot
+
+                var mappedIndex: Int?
+                if tabVCCount == 4 && orderIdx < 4 {
+                    mappedIndex = orderIdx
+                } else if tabVCCount == 5 && sortedKinds.count == 4 {
+                    mappedIndex = orderIdx < 2 ? orderIdx : (orderIdx + 1)
+                }
+
+                let grCount = countTapRecognizers(from: rawTouch, stoppingAt: container)
+                let isAccBtn = rawTouch.accessibilityTraits.contains(.button) ? 1 : 0
+                let diagTag: String
+                if let control {
+                    diagTag = "Ctrl(\(shortClassName(control)),ev=\(control.allControlEvents.rawValue),t=\(control.allTargets.count))"
+                } else if let (_, ip) = cvPair {
+                    diagTag = "CV(\(ip.section):\(ip.item))"
+                } else if let idx = mappedIndex {
+                    diagTag = "TabVC[\(idx)](hit=\(shortClassName(rawTouch)),gr=\(grCount),accB=\(isAccBtn))"
+                } else {
+                    diagTag = "AlignRedirect(\(shortClassName(rawTouch)),x=\(Int(centerInContainer.x)),gr=\(grCount),accB=\(isAccBtn))"
+                }
+
+                result[kind] = CustomTabBinding(
+                    labelView: labelView,
+                    slotRoot: slotRoot,
+                    rawTouchTarget: rawTouch,
+                    controlTarget: control,
+                    collectionView: cvPair?.0,
+                    collectionIndexPath: cvPair?.1,
+                    mappedTabBarIndex: mappedIndex,
+                    slotCenterInContainer: centerInContainer,
+                    diagnosticTag: diagTag
+                )
+            }
+            return result
         }
-        return result
+    }
+
+    private func findActionableControlInXBand(in container: UIView, aroundX targetX: CGFloat) -> UIControl? {
+        let halfBand = max(24, container.bounds.width * 0.11)
+        var best: (control: UIControl, dist: CGFloat)?
+        func scan(_ view: UIView, depth: Int) {
+            guard depth < 6 else { return }
+            if let ctrl = view as? UIControl, controlHasRealAction(ctrl) {
+                let frame = ctrl.convert(ctrl.bounds, to: container)
+                if frame.width >= 20 && frame.width <= container.bounds.width * 0.36 {
+                    let dist = abs(frame.midX - targetX)
+                    if dist <= halfBand && (best == nil || dist < best!.dist) {
+                        best = (ctrl, dist)
+                    }
+                }
+            }
+            for sub in view.subviews {
+                scan(sub, depth: depth + 1)
+            }
+        }
+        scan(container, depth: 0)
+        return best?.control
+    }
+
+    private func countAllActionableControls(in container: UIView) -> Int {
+        var count = 0
+        func scan(_ view: UIView, depth: Int) {
+            guard depth < 6 else { return }
+            if let ctrl = view as? UIControl, controlHasRealAction(ctrl) {
+                count += 1
+            }
+            for sub in view.subviews {
+                scan(sub, depth: depth + 1)
+            }
+        }
+        scan(container, depth: 0)
+        return count
     }
 
     private func collectTabLabelViews(
@@ -830,7 +943,7 @@ public final class LKHostTabBarAdapter {
     private func extractBadgeCount(in tabView: UIView) -> Int {
         var bestCount = 0
         func scan(_ view: UIView, depth: Int) {
-            guard depth < 5, !view.isHidden, view.alpha > 0.05 else { return }
+            guard depth < 5, (depth == 0 || (!view.isHidden && view.alpha > 0.05)) else { return }
             if let lbl = view as? UILabel, let text = lbl.text {
                 bestCount = max(bestCount, parseBadgeCount(text))
             }
@@ -867,6 +980,12 @@ public final class LKHostTabBarAdapter {
                         results.append(view)
                         return
                     }
+                    if let nearby = findVerifiedActionableControl(around: view, stoppingAt: window) {
+                        results.append(nearby)
+                        return
+                    }
+                    results.append(view)
+                    return
                 }
             }
             for sub in view.subviews {

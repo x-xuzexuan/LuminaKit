@@ -87,6 +87,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
     public var messagesUnreadCount: Int
     public var isHostHookInstalled: Bool
     public var hostSDKInfo: String
+    public var lastActionDiagnostic: String
 
     public init(
         activeScope: SceneScope = .other,
@@ -98,7 +99,8 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         friendsUnreadCount: Int = 0,
         messagesUnreadCount: Int = 0,
         isHostHookInstalled: Bool = false,
-        hostSDKInfo: String = "未探测"
+        hostSDKInfo: String = "未探测",
+        lastActionDiagnostic: String = "无"
     ) {
         self.activeScope = activeScope
         self.topViewControllerClass = topViewControllerClass
@@ -110,6 +112,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         self.messagesUnreadCount = max(0, messagesUnreadCount)
         self.isHostHookInstalled = isHostHookInstalled
         self.hostSDKInfo = hostSDKInfo
+        self.lastActionDiagnostic = lastActionDiagnostic
     }
 
     public func formattedReport() -> String {
@@ -124,6 +127,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         底栏适配: \(tabBarAdapterSummary)
         识别标签: \(tabsDesc)（当前: \(activeTabDesc)）
         绑定细节: \(tabBindingDetails)
+        最近操作: \(lastActionDiagnostic)
         动态未读数: 朋友=\(friendsUnreadCount), 消息=\(messagesUnreadCount)
         零音频约束: \(LuminaVersion.zeroAudioEnforced ? "已强制验证" : "异常")
         """

@@ -334,4 +334,44 @@ final class M2HostAndSettingsTests: XCTestCase {
         )
         XCTAssertTrue(diag.formattedReport().contains("宿主 SDK 信息: SDK=27.1, Compat=NO, OS=27.1"))
     }
+
+    func testHostBarSuppressionPolicyAndActionDiagnostic() {
+        // Master ON + Dock ON + Bound -> stays suppressed even when Camera/Chat modal covers root tabs.
+        XCTAssertTrue(
+            LKHostBarSuppressionPolicy.shouldSuppressHostTabBar(
+                masterEnabled: true,
+                glassDockEnabled: true,
+                isHostBarBound: true
+            )
+        )
+        // Kill-switch, Dock OFF, or Unbound fail-safe -> immediately restores native host bar.
+        XCTAssertFalse(
+            LKHostBarSuppressionPolicy.shouldSuppressHostTabBar(
+                masterEnabled: false,
+                glassDockEnabled: true,
+                isHostBarBound: true
+            )
+        )
+        XCTAssertFalse(
+            LKHostBarSuppressionPolicy.shouldSuppressHostTabBar(
+                masterEnabled: true,
+                glassDockEnabled: false,
+                isHostBarBound: true
+            )
+        )
+        XCTAssertFalse(
+            LKHostBarSuppressionPolicy.shouldSuppressHostTabBar(
+                masterEnabled: true,
+                glassDockEnabled: true,
+                isHostBarBound: false
+            )
+        )
+
+        let diag = LKHostDiagnosticSnapshot(
+            activeScope: .homeFeed,
+            topViewControllerClass: "SampleFeedVC",
+            lastActionDiagnostic: "tab=消息 path=TabVC[2] prev=0->2 vcChg=1"
+        )
+        XCTAssertTrue(diag.formattedReport().contains("最近操作: tab=消息 path=TabVC[2] prev=0->2 vcChg=1"))
+    }
 }
