@@ -21,6 +21,9 @@ public final class LuminaSettingsViewController: UIViewController, PHPickerViewC
     private let diagnosticProvider: () -> LKHostDiagnosticSnapshot
 
     public var onRequestClose: (() -> Void)?
+    public var onWillAppear: (() -> Void)?
+    public var onDidAppear: (() -> Void)?
+    public var onWillDisappear: (() -> Void)?
     /// Fired reliably on BOTH button-close AND interactive swipe-down dismissal of `pageSheet`.
     public var onDidDismiss: (() -> Void)?
     private var hasNotifiedDismiss = false
@@ -117,6 +120,17 @@ public final class LuminaSettingsViewController: UIViewController, PHPickerViewC
         if presentationController?.delegate == nil {
             presentationController?.delegate = self
         }
+        onWillAppear?()
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        onDidAppear?()
+    }
+
+    public override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        onWillDisappear?()
     }
 
     public override func viewDidDisappear(_ animated: Bool) {

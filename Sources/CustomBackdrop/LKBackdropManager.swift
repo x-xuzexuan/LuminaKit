@@ -39,6 +39,7 @@ public enum LKBackdropPolicyResolver {
         rawZones: ZoneLuminanceSnapshot,
         currentPolarity: ZonePolaritySnapshot,
         isDynamicVideoPlaying: Bool = false,
+        opaqueBottomSurfaceLuminance: Double? = nil,
         hysteresis: LuminanceHysteresisResolver = LuminanceHysteresisResolver()
     ) -> LKResolvedBackdropDecision {
         let shouldDisplay = config.masterEnabled
@@ -50,13 +51,19 @@ public enum LKBackdropPolicyResolver {
         let dimming = config.backdrop.dimming(for: appearance)
         let factor = max(0.0, 1.0 - dimming)
 
-        let effective = shouldDisplay
+        var effective = shouldDisplay
             ? ZoneLuminanceSnapshot(
                 topChrome: rawZones.topChrome * factor,
                 middleContent: rawZones.middleContent * factor,
                 bottomDock: rawZones.bottomDock * factor
             )
             : (appearance == .dark ? .uniform(0.14) : .uniform(0.88))
+
+        // When an un-skinned opaque host layer (e.g. native Messages cells in M2) physically covers
+        // the bottom dock region, evaluate bottom dock contrast against the visible surface itself.
+        if let opaqueBottom = opaqueBottomSurfaceLuminance {
+            effective.bottomDock = min(max(opaqueBottom, 0.0), 1.0)
+        }
 
         let polarity = hysteresis.resolveZones(
             snapshot: effective,
@@ -113,7 +120,8 @@ public final class LKBackdropManager {
         scope: SceneScope,
         targetViewController: UIViewController?,
         appearance: ResolvedInterfaceStyle,
-        isDynamicVideoPlaying: Bool = false
+        isDynamicVideoPlaying: Bool = false,
+        opaqueBottomSurfaceLuminance: Double? = nil
     ) -> LKResolvedBackdropDecision {
         let rawZones = wallpaperStore.sampledZones ?? ZoneLuminanceSnapshot.uniform(0.20)
         let decision = LKBackdropPolicyResolver.resolve(
@@ -123,7 +131,8 @@ public final class LKBackdropManager {
             hasWallpaper: wallpaperStore.hasWallpaper,
             rawZones: rawZones,
             currentPolarity: currentDecision.zonePolarity,
-            isDynamicVideoPlaying: isDynamicVideoPlaying
+            isDynamicVideoPlaying: isDynamicVideoPlaying,
+            opaqueBottomSurfaceLuminance: opaqueBottomSurfaceLuminance
         )
         currentDecision = decision
 

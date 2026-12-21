@@ -1,3 +1,29 @@
+import Foundation
+
+/// Pure-Swift Z-order decision ensuring the Liquid Glass dock sits strictly ABOVE the host's
+/// root content container and strictly BELOW any presented modal sheet/picker `UITransitionView`.
+public enum LKDockZOrderDecision: Equatable, Sendable {
+    case insertBelowModal(index: Int)
+    case bringToFront
+}
+
+public enum LKDockZOrderPlanner {
+    /// Never buries the dock below `rootContainerIndex` (fixes Douyin windows whose `subviews[0]`
+    /// is an opaque background layer beneath the actual full-screen root `UITransitionView`).
+    public static func plan(
+        rootContainerIndex: Int?,
+        modalContainerIndex: Int?
+    ) -> LKDockZOrderDecision {
+        guard let modalIndex = modalContainerIndex, modalIndex >= 0 else {
+            return .bringToFront
+        }
+        if let rootIndex = rootContainerIndex, modalIndex <= rootIndex {
+            return .bringToFront
+        }
+        return .insertBelowModal(index: modalIndex)
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 import ObjectiveC.runtime

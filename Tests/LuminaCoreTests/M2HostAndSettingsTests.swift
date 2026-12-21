@@ -254,4 +254,54 @@ final class M2HostAndSettingsTests: XCTestCase {
         XCTAssertLessThan(LKTabBarAlignmentMath.invisibleTouchAliveAlpha, 0.02)
         XCTAssertFalse(LKTabBarAlignmentMath.isAlphaTouchEligible(0.001))
     }
+
+    func testDockZOrderPlannerNeverBuriesDockBelowRootContainer() {
+        // Modal not yet attached -> stay on top (never drop below subviews[0]).
+        XCTAssertEqual(
+            LKDockZOrderPlanner.plan(rootContainerIndex: 1, modalContainerIndex: nil),
+            .bringToFront
+        )
+        // Modal mounted strictly above root (e.g. [bg(0), root(1), dock(2), modal(3)]) -> stay below modal(3).
+        XCTAssertEqual(
+            LKDockZOrderPlanner.plan(rootContainerIndex: 1, modalContainerIndex: 3),
+            .insertBelowModal(index: 3)
+        )
+        // Degenerate case: modal index equals or precedes root -> never bury dock beneath root.
+        XCTAssertEqual(
+            LKDockZOrderPlanner.plan(rootContainerIndex: 1, modalContainerIndex: 1),
+            .bringToFront
+        )
+        XCTAssertEqual(
+            LKDockZOrderPlanner.plan(rootContainerIndex: 2, modalContainerIndex: 0),
+            .bringToFront
+        )
+    }
+
+    func testOpaqueWhiteMessagesSurfaceOverridesDarkWallpaperDockPolarity() {
+        let config = LuminaConfig.default
+        let darkCurtainZones = ZoneLuminanceSnapshot(topChrome: 0.14, middleContent: 0.18, bottomDock: 0.20)
+        // Without override, dark wallpaper keeps white ink on bottom dock.
+        let withWallpaperOnly = LKBackdropPolicyResolver.resolve(
+            config: config,
+            scope: .messages,
+            appearance: .dark,
+            hasWallpaper: true,
+            rawZones: darkCurtainZones,
+            currentPolarity: .uniform(.lightInkOnDarkGlass),
+            opaqueBottomSurfaceLuminance: nil
+        )
+        XCTAssertEqual(withWallpaperOnly.zonePolarity.bottomDock, .lightInkOnDarkGlass)
+
+        // When un-skinned opaque white Messages rows cover the dark wallpaper, bottomDock switches to dark ink.
+        let coveredByWhiteCells = LKBackdropPolicyResolver.resolve(
+            config: config,
+            scope: .messages,
+            appearance: .dark,
+            hasWallpaper: true,
+            rawZones: darkCurtainZones,
+            currentPolarity: .uniform(.lightInkOnDarkGlass),
+            opaqueBottomSurfaceLuminance: 0.98
+        )
+        XCTAssertEqual(coveredByWhiteCells.zonePolarity.bottomDock, .darkInkOnLightGlass)
+    }
 }

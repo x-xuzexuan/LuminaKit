@@ -177,13 +177,15 @@ public final class LKHostCoordinator {
                 && presentedSettingsVC?.isBeingDismissed == false
         )
 
+        let activeModalVC = presentedSettingsVC ?? window.flatMap { topmostPresentedVC(from: $0.rootViewController) }
+
         // Instant zero-restart rollback when masterEnabled == false:
         // restore host tab bar & all cleared backgrounds, keeping only the compact `功能` pill to re-enable.
         if !config.masterEnabled {
             backdropManager.detachAndRestore()
             lifecycle.tabBarAdapter.restoreHostTabBarIfNeeded()
             if let window {
-                ensureDockMounted(in: window, belowModal: isSettingsPresented)
+                ensureDockMounted(in: window, modalVC: activeModalVC)
                 dockView.setDockBarVisible(false)
                 dockView.setSettingsPillVisible(shouldShowSettingsEntryPill(scope: scope, leafVC: leafVC, isSettingsPresented: false))
                 dockView.setScrollHidden(false, animated: false)
@@ -195,28 +197,30 @@ public final class LKHostCoordinator {
         }
 
         // While our own Settings sheet is visible, keep the Liquid Glass dock & hidden host bar untouched
-        // cleanly BEHIND the sheet so opening & dismissing never flash Douyin's raw original bar!
+        // strictly BELOW the sheet's actual modal container view (and above Douyin's root container).
         if isSettingsPresented {
             if let window {
-                ensureDockMounted(in: window, belowModal: true)
+                ensureDockMounted(in: window, modalVC: activeModalVC)
             }
             return
         }
 
         let resolvedAppearance = resolveAppearance(config: config, window: window)
+        let opaqueBottomLum = detectOpaqueBottomSurfaceLuminance(scope: scope, leafVC: leafVC, in: window)
         let backdropDecision = backdropManager.sync(
             config: config,
             scope: scope,
             targetViewController: leafVC,
             appearance: resolvedAppearance,
-            isDynamicVideoPlaying: (scope == .homeFeed)
+            isDynamicVideoPlaying: (scope == .homeFeed),
+            opaqueBottomSurfaceLuminance: opaqueBottomLum
         )
 
         guard let window else {
             return
         }
 
-        ensureDockMounted(in: window, belowModal: false)
+        ensureDockMounted(in: window, modalVC: activeModalVC)
 
         let isRootTabScreen = (scope == .homeFeed || scope == .messages || scope == .profileSelf)
             || (scope == .other && tabSnapshot.selectedTab == .friends && !isPushedOrModal(leafVC))
@@ -250,34 +254,159 @@ public final class LKHostCoordinator {
         dockView.setSettingsPillVisible(showPill)
     }
 
-    /// Mounts `dockView` directly above the window's root content container and strictly BELOW
-    /// any presented modal `UITransitionView` (e.g. `LuminaSettingsViewController` pageSheet),
-    /// eliminating dock hide/show flicker & original-bar flash during sheet transitions.
-    private func ensureDockMounted(in window: UIWindow, belowModal: Bool) {
-        let nonDockSubviews = window.subviews.filter { $0 !== dockView }
-        let rootContainer = nonDockSubviews.first
-
+    /// Mounts `dockView` strictly ABOVE the host's root VC window container and strictly BELOW
+    /// any active modal `containerView` / `UITransitionView`.
+    /// Never uses `window.subviews.first` (which in Douyin can be an opaque layer behind the real root
+    /// container, previously burying the dock during the entire open/close animation of `功能`).
+    private func ensureDockMounted(in window: UIWindow, modalVC: UIViewController?) {
         if mountedWindow !== window || dockView.superview !== window {
             dockView.removeFromSuperview()
             mountedWindow = window
-            if let rootContainer, belowModal || nonDockSubviews.count > 1 {
-                window.insertSubview(dockView, aboveSubview: rootContainer)
-            } else {
-                window.addSubview(dockView)
-            }
+            window.addSubview(dockView)
             NSLayoutConstraint.activate([
                 dockView.topAnchor.constraint(equalTo: window.topAnchor),
                 dockView.leadingAnchor.constraint(equalTo: window.leadingAnchor),
                 dockView.trailingAnchor.constraint(equalTo: window.trailingAnchor),
                 dockView.bottomAnchor.constraint(equalTo: window.bottomAnchor),
             ])
-        } else if belowModal || window.rootViewController?.presentedViewController != nil {
-            if let rootContainer {
-                window.insertSubview(dockView, aboveSubview: rootContainer)
-            }
-        } else if window.subviews.last !== dockView {
-            window.bringSubviewToFront(dockView)
         }
+
+        let rootChild = directWindowChild(containing: window.rootViewController?.viewIfLoaded, in: window)
+        let modalViewCandidate = modalVC?.presentationController?.containerView ?? modalVC?.viewIfLoaded
+        let modalChild = directWindowChild(containing: modalViewCandidate, in: window)
+
+        let rootIndex = rootChild.flatMap { window.subviews.firstIndex(of: $0) }
+        let modalIndex = modalChild.flatMap { window.subviews.firstIndex(of: $0) }
+
+        switch LKDockZOrderPlanner.plan(rootContainerIndex: rootIndex, modalContainerIndex: modalIndex) {
+        case .insertBelowModal(let targetIndex):
+            if window.subviews.indices.contains(targetIndex) {
+                let modalSubview = window.subviews[targetIndex]
+                if modalSubview !== dockView {
+                    window.insertSubview(dockView, belowSubview: modalSubview)
+                    return
+                }
+            }
+            window.bringSubviewToFront(dockView)
+        case .bringToFront:
+            if window.subviews.last !== dockView {
+                window.bringSubviewToFront(dockView)
+            }
+        }
+    }
+
+    private func directWindowChild(containing candidate: UIView?, in window: UIWindow) -> UIView? {
+        guard var cursor = candidate else { return nil }
+        var hops = 0
+        while hops < 24 {
+            if cursor === window || cursor === dockView {
+                return nil
+            }
+            if cursor.superview === window {
+                return cursor
+            }
+            guard let parent = cursor.superview else {
+                return nil
+            }
+            cursor = parent
+            hops += 1
+        }
+        return nil
+    }
+
+    private func topmostPresentedVC(from root: UIViewController?) -> UIViewController? {
+        var cursor = root?.presentedViewController
+        var lastValid: UIViewController?
+        var hops = 0
+        while let current = cursor, hops < 10 {
+            lastValid = current
+            cursor = current.presentedViewController
+            hops += 1
+        }
+        return lastValid
+    }
+
+    /// Detects opaque native host backgrounds physically covering the bottom dock region on un-skinned
+    /// screens (e.g. M2 Douyin `消息` pure-white rows sitting on top of a dark custom wallpaper).
+    /// Returns `nil` for `.homeFeed` (dynamic video stays locked) or when wallpaper shows through directly.
+    private func detectOpaqueBottomSurfaceLuminance(
+        scope: SceneScope,
+        leafVC: UIViewController?,
+        in window: UIWindow?
+    ) -> Double? {
+        guard scope != .homeFeed, let leafVC, let rootView = leafVC.viewIfLoaded, let window else {
+            return nil
+        }
+
+        // In M2, Messages rows are not yet transparentized (scheduled for M3), so opaque white/dark
+        // table cells physically mask the underlying wallpaper across the dock band.
+        if scope == .messages {
+            let bottomBandY = window.bounds.height - 96
+            if let lum = sampleOpaqueBottomBackground(in: rootView, window: window, bandMinY: bottomBandY) {
+                return lum
+            }
+            if leafVC.preferredStatusBarStyle == .darkContent || leafVC.traitCollection.userInterfaceStyle == .light {
+                return 0.94
+            }
+            return nil
+        }
+
+        // When no custom wallpaper is displayed on other non-home root tabs, honor the VC's own
+        // light/dark appearance (Douyin can run in-app Light theme while system is Dark).
+        if !wallpaperStore.hasWallpaper || !configStore.config.backdropMasterEnabled || !configStore.config.backdrop.isEnabled(for: scope) {
+            if leafVC.preferredStatusBarStyle == .darkContent {
+                return 0.92
+            }
+            if leafVC.preferredStatusBarStyle == .lightContent {
+                return 0.14
+            }
+            return leafVC.traitCollection.userInterfaceStyle == .light ? 0.90 : 0.14
+        }
+        return nil
+    }
+
+    private func sampleOpaqueBottomBackground(in rootView: UIView, window: UIWindow, bandMinY: CGFloat) -> Double? {
+        var found: Double?
+        func scan(_ view: UIView, depth: Int) {
+            guard depth < 6, !view.isHidden, view.alpha >= 0.7 else { return }
+            if String(describing: type(of: view)).hasPrefix("LK") { return }
+
+            let frame = view.convert(view.bounds, to: window)
+            let overlapsBottomBand = frame.width >= window.bounds.width * 0.65
+                && frame.maxY >= bandMinY
+                && frame.minY <= window.bounds.height - 20
+
+            if overlapsBottomBand {
+                if let tv = view as? UITableView,
+                   let cell = tv.visibleCells.last,
+                   let cellLum = luminanceIfOpaque(cell.contentView.backgroundColor)
+                    ?? luminanceIfOpaque(cell.backgroundColor)
+                    ?? luminanceIfOpaque(tv.backgroundColor) {
+                    found = cellLum
+                    return
+                }
+                if let lum = luminanceIfOpaque(view.backgroundColor) {
+                    found = lum
+                }
+            }
+            for sub in view.subviews {
+                scan(sub, depth: depth + 1)
+            }
+        }
+        scan(rootView, depth: 0)
+        return found
+    }
+
+    private func luminanceIfOpaque(_ color: UIColor?) -> Double? {
+        guard let color else { return nil }
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a), a >= 0.75 else {
+            return nil
+        }
+        return WCAGContrastChecker.relativeLuminance(r: Double(r), g: Double(g), b: Double(b))
     }
 
     private func shouldShowSettingsEntryPill(
@@ -339,6 +468,18 @@ public final class LKHostCoordinator {
                 self?.handleSettingsDismissed()
             }
         }
+        settingsVC.onWillAppear = { [weak self, weak window, weak settingsVC] in
+            guard let self, let window else { return }
+            self.ensureDockMounted(in: window, modalVC: settingsVC)
+        }
+        settingsVC.onDidAppear = { [weak self, weak window, weak settingsVC] in
+            guard let self, let window else { return }
+            self.ensureDockMounted(in: window, modalVC: settingsVC)
+        }
+        settingsVC.onWillDisappear = { [weak self, weak window, weak settingsVC] in
+            guard let self, let window else { return }
+            self.ensureDockMounted(in: window, modalVC: settingsVC)
+        }
         settingsVC.onDidDismiss = { [weak self] in
             self?.handleSettingsDismissed()
         }
@@ -348,9 +489,14 @@ public final class LKHostCoordinator {
             sheet.delegate = settingsVC
         }
         presentedSettingsVC = settingsVC
-        // Keep dockView visible right below the sliding pageSheet (zero disappearance, zero original-bar flash!).
-        ensureDockMounted(in: window, belowModal: true)
+        // Present FIRST while dock remains strictly in front; then place dock strictly BELOW the modal
+        // containerView once UIKit attaches it (zero frame buried behind Douyin's root container!).
         presenter.present(settingsVC, animated: true)
+        ensureDockMounted(in: window, modalVC: settingsVC)
+        DispatchQueue.main.async { [weak self, weak window, weak settingsVC] in
+            guard let self, let window else { return }
+            self.ensureDockMounted(in: window, modalVC: settingsVC)
+        }
     }
 
     private func handleSettingsDismissed() {
