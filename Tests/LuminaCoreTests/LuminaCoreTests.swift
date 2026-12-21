@@ -402,4 +402,22 @@ final class LuminaCoreTests: XCTestCase {
         // White text on milky glass MUST fail body contrast (the bug from Image 4).
         XCTAssertFalse(WCAGContrastChecker.meetsBodyStandard(foreground: lightInk, background: milkyGlassSurface))
     }
+
+    func testDecoupledDualSpringProfileDefaultsAndClamping() {
+        let defaults = MotionTuningParameters.m1InitialDefaults
+        XCTAssertEqual(defaults.bannerTopGapBelowSafeArea, 2.0, accuracy: 0.001)
+        // Native iOS 27 cadence: vertical drop/stretch spring is faster & bouncier than horizontal unfurl spring.
+        XCTAssertLessThan(defaults.verticalPopInDuration, defaults.horizontalPopInDuration)
+        XCTAssertGreaterThan(defaults.verticalPopInBounce, defaults.horizontalPopInBounce)
+        XCTAssertEqual(defaults.verticalPopInBounce, 0.40, accuracy: 0.001)
+        XCTAssertEqual(defaults.horizontalPopInBounce, 0.30, accuracy: 0.001)
+
+        var extreme = defaults
+        extreme.popInSpringDamping = 0.10 // clamps to 0.50 -> verticalBounce 0.50
+        extreme.bannerTopGapBelowSafeArea = -10.0 // clamps to 0.0
+        let clamped = extreme.clamped()
+        XCTAssertEqual(clamped.popInSpringDamping, 0.50, accuracy: 0.001)
+        XCTAssertEqual(clamped.verticalPopInBounce, 0.50, accuracy: 0.001)
+        XCTAssertEqual(clamped.bannerTopGapBelowSafeArea, 0.0, accuracy: 0.001)
+    }
 }

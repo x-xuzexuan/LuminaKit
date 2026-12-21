@@ -43,6 +43,7 @@ public final class LKFloatingChatTransition: NSObject {
         guard !isPresented else { return }
         self.activeMount = mount
         self.sourceBannerView = banner
+        banner.resetMotionTransforms()
         self.sourceBannerFrame = banner.frame
         self.tuning = tuning.clamped()
         self.reduceMotion = reduceMotion || UIAccessibility.isReduceMotionEnabled
@@ -168,27 +169,27 @@ public final class LKFloatingChatTransition: NSObject {
         }
 
         let safeTop = max(activeMount?.safeAreaTopInset ?? 44.0, 44.0)
-        let containerWidth = activeMount?.containerView.bounds.width ?? 390.0
-        let islandOrigin = CGPoint(x: containerWidth * 0.34, y: max(safeTop - 6.0, 38.0))
-        let islandCollapsedFrame = CGRect(x: islandOrigin.x - 16, y: islandOrigin.y - 14, width: 32, height: 28)
+        let islandCenterY = max(safeTop - 22.0, 26.0)
+        let collapseOffsetY = -max(24.0, (sourceBannerFrame.midY - islandCenterY) * 0.86)
 
         let phase1Duration: TimeInterval = reduceMotion ? 0.14 : 0.22
-        let phase2Duration: TimeInterval = reduceMotion ? 0.10 : 0.16
+        let phase2Duration: TimeInterval = reduceMotion ? 0.10 : 0.14
 
         // Phase 1: Morph floating chat panel back to top notification banner shape + clear backdrop veil.
         let toBanner = UIViewPropertyAnimator(duration: phase1Duration, dampingRatio: 0.88) {
             panelHost.transform = .identity
             panelHost.frame = self.sourceBannerFrame
-            panelHost.alpha = 0.85
+            panelHost.alpha = 0.88
             self.dimTintView?.backgroundColor = UIColor.black.withAlphaComponent(0.0)
             self.backdropVeilView?.effect = nil
             self.backdropVeilView?.alpha = 0.0
         }
         toBanner.addCompletion { [weak self] _ in
             guard let self else { return }
-            // Phase 2: Collapse banner orb back into Dynamic Island and tear down cleanly.
+            // Phase 2: Unified transform suck-in straight into centered Dynamic Island (zero text reflow).
             let toIsland = UIViewPropertyAnimator(duration: phase2Duration, curve: .easeIn) {
-                panelHost.frame = islandCollapsedFrame
+                panelHost.transform = CGAffineTransform(translationX: 0, y: collapseOffsetY)
+                    .scaledBy(x: 0.44, y: 0.34)
                 panelHost.alpha = 0.0
             }
             toIsland.addCompletion { [weak self] _ in

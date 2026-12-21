@@ -44,18 +44,18 @@ public struct MotionTuningParameters: Codable, Equatable, Sendable {
     public var pressReleaseDamping: Double
 
     public static let m1InitialDefaults = MotionTuningParameters(
-        popInDuration: 0.58,
-        popInSpringDamping: 0.68,
-        sameConversationCollapseDuration: 0.15,
-        sameConversationRebloomDuration: 0.56,
-        dismissDuration: 0.20,
+        popInDuration: 0.62,
+        popInSpringDamping: 0.60,
+        sameConversationCollapseDuration: 0.12,
+        sameConversationRebloomDuration: 0.60,
+        dismissDuration: 0.14,
         autoDismissDuration: 5.0,
         minReadableDwell: 2.2,
         queueTTL: 15.0,
         maxQueuedConversations: 3,
         chatExitResumeDelay: 0.25,
         bannerHorizontalInset: 10.0,
-        bannerTopGapBelowSafeArea: 8.0,
+        bannerTopGapBelowSafeArea: 2.0,
         bannerCornerRadius: 27.0,
         bannerMinHeight: 76.0,
         bannerMaxHeight: 86.0,
@@ -73,18 +73,18 @@ public struct MotionTuningParameters: Codable, Equatable, Sendable {
     )
 
     public init(
-        popInDuration: TimeInterval = 0.58,
-        popInSpringDamping: Double = 0.68,
-        sameConversationCollapseDuration: TimeInterval = 0.15,
-        sameConversationRebloomDuration: TimeInterval = 0.56,
-        dismissDuration: TimeInterval = 0.20,
+        popInDuration: TimeInterval = 0.62,
+        popInSpringDamping: Double = 0.60,
+        sameConversationCollapseDuration: TimeInterval = 0.12,
+        sameConversationRebloomDuration: TimeInterval = 0.60,
+        dismissDuration: TimeInterval = 0.14,
         autoDismissDuration: TimeInterval = 5.0,
         minReadableDwell: TimeInterval = 2.2,
         queueTTL: TimeInterval = 15.0,
         maxQueuedConversations: Int = 3,
         chatExitResumeDelay: TimeInterval = 0.25,
         bannerHorizontalInset: Double = 10.0,
-        bannerTopGapBelowSafeArea: Double = 8.0,
+        bannerTopGapBelowSafeArea: Double = 2.0,
         bannerCornerRadius: Double = 27.0,
         bannerMinHeight: Double = 76.0,
         bannerMaxHeight: Double = 86.0,
@@ -128,6 +128,25 @@ public struct MotionTuningParameters: Codable, Equatable, Sendable {
         self.pressReleaseDamping = pressReleaseDamping
     }
 
+    /// Decoupled dual-spring profile matching iOS 27 native notification cadence:
+    /// - Fast vertical drop & height stretch (`verticalPopInDuration`, `verticalPopInBounce`) overshoots first.
+    /// - Slightly slower horizontal unfurl (`horizontalPopInDuration`, `horizontalPopInBounce`) blooms wide with gentle settle.
+    public var verticalPopInDuration: TimeInterval {
+        max(0.20, clamped().popInDuration * 0.80)
+    }
+
+    public var horizontalPopInDuration: TimeInterval {
+        max(0.24, clamped().popInDuration * 1.06)
+    }
+
+    public var verticalPopInBounce: Double {
+        min(max(1.0 - clamped().popInSpringDamping, 0.05), 0.50)
+    }
+
+    public var horizontalPopInBounce: Double {
+        min(max(verticalPopInBounce * 0.75, 0.03), 0.38)
+    }
+
     public func clamped() -> MotionTuningParameters {
         var copy = self
         copy.popInDuration = min(max(popInDuration, 0.20), 1.20)
@@ -143,6 +162,7 @@ public struct MotionTuningParameters: Codable, Equatable, Sendable {
         copy.queueTTL = min(max(queueTTL, 3.0), 60.0)
         copy.maxQueuedConversations = min(max(maxQueuedConversations, 1), 10)
         copy.chatExitResumeDelay = min(max(chatExitResumeDelay, 0.05), 1.5)
+        copy.bannerTopGapBelowSafeArea = min(max(bannerTopGapBelowSafeArea, 0.0), 20.0)
         copy.bannerCornerRadius = min(max(bannerCornerRadius, 14.0), 36.0)
         copy.pressSwellScaleCircle = min(max(pressSwellScaleCircle, 1.05), 1.60)
         copy.pressSwellScalePill = min(max(pressSwellScalePill, 1.03), 1.30)

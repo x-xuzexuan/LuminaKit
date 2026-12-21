@@ -15,6 +15,7 @@ public final class DMNotificationCoordinator: NSObject {
     public private(set) var cardView: LKDMNotificationCardView?
 
     private let animator = LKDMNotificationMorphAnimator()
+    private var rebloomGeneration: UInt64 = 0
     private weak var hostWindow: UIWindow?
     private var tickTimer: Timer?
     private var showMessagePreview: Bool = true
@@ -128,6 +129,7 @@ public final class DMNotificationCoordinator: NSObject {
     }
 
     public func resetAll() {
+        rebloomGeneration &+= 1
         animator.cancelAndReset()
         queue.reset()
         cardView?.removeFromSuperview()
@@ -190,6 +192,7 @@ public final class DMNotificationCoordinator: NSObject {
     }
 
     private func presentFluidPopIn(payload: DMNotificationPayload) {
+        rebloomGeneration &+= 1
         guard let hostWindow else { return }
         let mount = mountManager.attachActiveMount(to: hostWindow)
         let card = ensureCard(on: mount)
@@ -213,6 +216,8 @@ public final class DMNotificationCoordinator: NSObject {
     }
 
     private func rebloomSameConversation(payload: DMNotificationPayload) {
+        rebloomGeneration &+= 1
+        let gen = rebloomGeneration
         guard let hostWindow else { return }
         let mount = mountManager.attachActiveMount(to: hostWindow)
         let card = ensureCard(on: mount)
@@ -226,10 +231,10 @@ public final class DMNotificationCoordinator: NSObject {
             forRefresh: true,
             reduceMotion: reduceMotionOverride
         ) { [weak self, weak card] in
-            guard let self, let card else { return }
-            // Brief 30ms frame-swap beat matching reference video cadence, then full re-bloom.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self, weak card] in
-                guard let self, let card, let hostWindow = self.hostWindow else { return }
+            guard let self, let card, self.rebloomGeneration == gen else { return }
+            // ~55ms clean beat matching native iOS 27 collapse -> re-bloom cadence.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.055) { [weak self, weak card] in
+                guard let self, let card, self.rebloomGeneration == gen, let hostWindow = self.hostWindow else { return }
                 let activeMount = self.mountManager.attachActiveMount(to: hostWindow)
                 card.configure(
                     payload: payload,
@@ -255,6 +260,7 @@ public final class DMNotificationCoordinator: NSObject {
     }
 
     private func collapseAndUnmountCard() {
+        rebloomGeneration &+= 1
         guard let card = cardView else {
             mountManager.detachAll()
             return
@@ -286,6 +292,8 @@ public final class DMNotificationCoordinator: NSObject {
               let payload = card.currentPayload else {
             return
         }
+        rebloomGeneration &+= 1
+        animator.cancelAndReset()
         queue.suspendForFloatingChat(conversationID: payload.conversationID)
         notifyStatus("SuspendedForChat (\(payload.senderName))")
         onTapBannerToExpand?(payload, card, mountManager.activeMount)

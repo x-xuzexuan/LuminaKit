@@ -135,7 +135,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         statusTitleLabel.font = .systemFont(ofSize: 17.5, weight: .bold)
-        statusTitleLabel.text = "LuminaMotionDemo · \(LuminaVersion.semanticVersion) (M1.1)"
+        statusTitleLabel.text = "LuminaMotionDemo · \(LuminaVersion.semanticVersion) (M1.2)"
 
         statusDetailLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
         statusDetailLabel.numberOfLines = 0
@@ -163,7 +163,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
     private func buildNotificationControlsSection() {
         let (card, body) = makeSectionCard(
             title: "1. 悬浮私信通知形变 & 悬浮聊天窗",
-            subtitle: "已去除原生玻璃四角叠加线框并补强物理欠阻尼到达回弹；点通知卡展开悬浮聊天窗，顶栏下拉关闭。"
+            subtitle: "已升级 iOS 27 原生同款整体 Transform 双弹簧（玻璃/头像/文字同步放大缩小、零折行、首尾失焦对焦、居中灵动岛回弹）。"
         )
 
         let row1 = makeHorizontalRow([
@@ -657,7 +657,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
 
         statusDetailLabel.text = """
         资源包：\(bundleFound ? "已加载" : "未找到") | 交互：\(tierLabel) | 材质：\(styleLabel)
-        挂载：\(effectiveMountLabel)\(fallbackNote) | 阻尼：\(String(format: "%.2f", tuning.popInSpringDamping)) | 零音频
+        挂载：\(effectiveMountLabel)\(fallbackNote) | 弹性：Y \(String(format: "%.2f", tuning.verticalPopInBounce)) / X \(String(format: "%.2f", tuning.horizontalPopInBounce)) | 零音频
         """
 
         let sourceDesc = backdropView.hasCustomPhotoWallpaper ? "相册自定义壁纸" : "内置画布（\(backdropPreset.displayName)）"

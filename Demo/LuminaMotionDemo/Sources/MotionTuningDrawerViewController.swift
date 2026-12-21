@@ -106,10 +106,16 @@ public final class MotionTuningDrawerViewController: UIViewController {
             }
         )
         addSliderRow(
-            title: "到达回弹弹性 (阻尼: 低更弹 / 高更稳)",
+            title: "到达回弹阻尼 (低=高弹力 / 高=稳重)",
             min: 0.50, max: 0.90, format: "%.2f",
             getter: { $0.popInSpringDamping },
             setter: { $0.popInSpringDamping = $1 }
+        )
+        addSliderRow(
+            title: "灵动岛下方间距 (0–16 pt)",
+            min: 0.0, max: 16.0, format: "%.0f pt",
+            getter: { $0.bannerTopGapBelowSafeArea },
+            setter: { $0.bannerTopGapBelowSafeArea = $1 }
         )
         addSliderRow(
             title: "同会话收缩时长",
@@ -119,7 +125,7 @@ public final class MotionTuningDrawerViewController: UIViewController {
         )
         addSliderRow(
             title: "收起归拢时长 (Dismiss)",
-            min: 0.12, max: 0.35, format: "%.2f s",
+            min: 0.10, max: 0.35, format: "%.2f s",
             getter: { $0.dismissDuration },
             setter: { $0.dismissDuration = $1 }
         )
