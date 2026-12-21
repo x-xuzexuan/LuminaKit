@@ -115,6 +115,22 @@ public final class LKGlassPillButton: UIView {
             geometry: .pill,
             tuning: tuning
         )
+
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: LKGlassPillButton, _) in
+                self.applyTierAndStyle()
+            }
+        }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleGlobalGlassChanged),
+            name: LKGlobalGlassThemeController.didChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleGlobalGlassChanged() {
+        applyTierAndStyle()
     }
 
     private func wireControlEvents(on control: UIControl) {
@@ -166,18 +182,21 @@ public final class LKGlassPillButton: UIView {
         let symConfig = UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
         let image = symbolName.flatMap { UIImage(systemName: $0, withConfiguration: symConfig) }
         let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let optics = LKGlobalGlassThemeController.shared.resolvedOptics(
+            isDark: isDark,
+            reduceTransparency: reduceTransparency
+        )
 
         let useNative: Bool
         if #available(iOS 26.0, *), tier == .nativeTier1 {
             useNative = true
             var config: UIButton.Configuration
             switch prominence {
-            case .regular:
-                config = .glass()
-            case .clear:
-                config = .clearGlass()
             case .prominent:
                 config = .prominentGlass()
+            case .regular, .clear:
+                config = optics.useClearGlassStyle ? .clearGlass() : .glass()
             }
             config.title = titleText
             config.image = image
@@ -193,9 +212,13 @@ public final class LKGlassPillButton: UIView {
                 config.baseForegroundColor = fg
             }
             if reduceTransparency {
-                config.background.backgroundColor = traitCollection.userInterfaceStyle == .dark
+                config.background.backgroundColor = isDark
                     ? UIColor(white: 0.18, alpha: 0.86)
                     : UIColor(white: 0.96, alpha: 0.88)
+            } else if prominence != .prominent, optics.buttonTintAlpha > 0.004 {
+                config.background.backgroundColor = isDark
+                    ? UIColor(white: 0.10, alpha: optics.buttonTintAlpha)
+                    : UIColor(white: 0.98, alpha: optics.buttonTintAlpha)
             }
             nativeButton.configuration = config
         } else {
@@ -208,7 +231,7 @@ public final class LKGlassPillButton: UIView {
             fallbackTitleLabel.textColor = tint
             fallbackSurface.configure(
                 shape: .capsule,
-                style: prominence == .clear ? .clear : .regular,
+                style: optics.useClearGlassStyle ? .clear : .regular,
                 tier: .fallbackTier2
             )
         }

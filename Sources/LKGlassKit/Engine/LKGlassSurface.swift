@@ -32,6 +32,13 @@ public final class LKGlassSurface: UIView {
     private var customBorderWidth: CGFloat
     private var fallbackShadowOpacity: Float = 0.14
     private var appliedEffectKey: String?
+    /// When `true` (default) and no explicit custom tint overrides it, automatically tracks
+    /// `LKGlobalGlassThemeController.shared` (style `.clear`/`.regular` + adaptive tint alpha) live across the app.
+    public var followsGlobalGlassMaterial: Bool = true {
+        didSet {
+            applyAppearance()
+        }
+    }
 
     public var contentView: UIView {
         visualEffectView.contentView
@@ -101,6 +108,18 @@ public final class LKGlassSurface: UIView {
             }
         }
 
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleGlobalGlassChanged),
+            name: LKGlobalGlassThemeController.didChangeNotification,
+            object: nil
+        )
+
+        applyAppearance()
+    }
+
+    @objc private func handleGlobalGlassChanged() {
+        guard followsGlobalGlassMaterial else { return }
         applyAppearance()
     }
 
@@ -206,12 +225,23 @@ public final class LKGlassSurface: UIView {
     private func applyAppearance() {
         let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
         let isDark = traitCollection.userInterfaceStyle == .dark
-        let effectKey = "\(tier.rawValue)|\(styleVariant)|\(isInteractiveGlass)|\(reduceTransparency)|\(isDark)|\(colorSignature(customTintColor))"
+        let globalCtrl = LKGlobalGlassThemeController.shared
+        let globalPercent = followsGlobalGlassMaterial ? globalCtrl.transparencyPercent : -1
+        let optics = globalCtrl.resolvedOptics(isDark: isDark, reduceTransparency: reduceTransparency)
+
+        let effectiveStyleVariant: LKGlassStyleVariant
+        if followsGlobalGlassMaterial && customTintColor == nil {
+            effectiveStyleVariant = optics.useClearGlassStyle ? .clear : .regular
+        } else {
+            effectiveStyleVariant = styleVariant
+        }
+
+        let effectKey = "\(tier.rawValue)|\(effectiveStyleVariant)|\(isInteractiveGlass)|\(reduceTransparency)|\(isDark)|\(globalPercent)|\(colorSignature(customTintColor))"
         guard effectKey != appliedEffectKey else { return }
         appliedEffectKey = effectKey
 
         if #available(iOS 26.0, *), tier == .nativeTier1 {
-            let effectStyle: UIGlassEffect.Style = (styleVariant == .clear) ? .clear : .regular
+            let effectStyle: UIGlassEffect.Style = (effectiveStyleVariant == .clear) ? .clear : .regular
             let glassEffect = UIGlassEffect(style: effectStyle)
             glassEffect.isInteractive = isInteractiveGlass
 
@@ -219,6 +249,11 @@ public final class LKGlassSurface: UIView {
                 glassEffect.tintColor = reduceTransparency
                     ? tint.withAlphaComponent(min(1.0, tint.cgColor.alpha + 0.28))
                     : tint
+            } else if followsGlobalGlassMaterial {
+                glassEffect.tintColor = globalCtrl.resolvedAdaptiveTintColor(
+                    isDark: isDark,
+                    reduceTransparency: reduceTransparency
+                )
             } else if reduceTransparency {
                 glassEffect.tintColor = isDark
                     ? UIColor(white: 0.14, alpha: 0.82)
@@ -240,8 +275,12 @@ public final class LKGlassSurface: UIView {
                 fallbackTintView.backgroundColor = reduceTransparency
                     ? tint.withAlphaComponent(min(1.0, tint.cgColor.alpha + 0.25))
                     : tint
+            } else if followsGlobalGlassMaterial {
+                fallbackTintView.backgroundColor = isDark
+                    ? UIColor(white: 0.10, alpha: optics.tier2TintAlpha)
+                    : UIColor(white: 0.97, alpha: optics.tier2TintAlpha)
             } else {
-                let defaultAlpha: CGFloat = reduceTransparency ? 0.84 : (styleVariant == .clear ? 0.14 : 0.26)
+                let defaultAlpha: CGFloat = reduceTransparency ? 0.84 : (effectiveStyleVariant == .clear ? 0.14 : 0.26)
                 fallbackTintView.backgroundColor = isDark
                     ? UIColor(white: 0.12, alpha: defaultAlpha)
                     : UIColor(white: 0.97, alpha: defaultAlpha)

@@ -420,4 +420,25 @@ final class LuminaCoreTests: XCTestCase {
         XCTAssertEqual(clamped.verticalPopInBounce, 0.50, accuracy: 0.001)
         XCTAssertEqual(clamped.bannerTopGapBelowSafeArea, 0.0, accuracy: 0.001)
     }
+
+    func testGlobalGlassMaterialSettingsQuantizationAndRoundTrip() throws {
+        var config = LuminaConfig.default
+        XCTAssertEqual(config.glassMaterial.transparencyPercent, 90)
+        XCTAssertEqual(config.glassMaterial.tintDensityPercent, 10)
+        XCTAssertEqual(config.glassMaterial.tierDescription, "极清透明")
+
+        config.glassMaterial.transparency = 1.42
+        XCTAssertEqual(config.clamped().glassMaterial.transparencyPercent, 100)
+        config.glassMaterial.transparency = -0.3
+        XCTAssertEqual(config.clamped().glassMaterial.transparencyPercent, 0)
+        config.glassMaterial.transparency = 0.726
+        let q = config.clamped().glassMaterial
+        XCTAssertEqual(q.transparencyPercent, 73)
+        XCTAssertEqual(q.tintDensityPercent, 27)
+        XCTAssertEqual(q.tierDescription, "柔润通透")
+
+        let data = try JSONEncoder().encode(config.clamped())
+        let decoded = try JSONDecoder().decode(LuminaConfig.self, from: data)
+        XCTAssertEqual(decoded.glassMaterial, q)
+    }
 }

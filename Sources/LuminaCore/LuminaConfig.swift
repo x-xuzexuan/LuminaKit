@@ -142,6 +142,49 @@ public struct DMNotificationSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// Global Liquid Glass translucency / tint density setting applied across every module
+/// (floating DM banner, chat window & bubbles, dock, Home feed, Messages, Self Profile, Others' Profile, Settings).
+public struct GlobalGlassMaterialSettings: Codable, Equatable, Sendable {
+    /// Normalized transparency in `0.0...1.0`:
+    /// - `1.0` (100%): Maximum optical transparency (`.clear`, 0% tint) for vivid refraction.
+    /// - `0.0` (0%): Maximum tinted opacity (`.regular` + contrast tint) for maximum legibility.
+    public var transparency: Double
+
+    public static let `default` = GlobalGlassMaterialSettings(transparency: 0.90)
+
+    public init(transparency: Double = 0.90) {
+        self.transparency = transparency
+    }
+
+    public var tintDensity: Double {
+        min(max(1.0 - transparency, 0.0), 1.0)
+    }
+
+    public var transparencyPercent: Int {
+        Int((min(max(transparency, 0.0), 1.0) * 100.0).rounded())
+    }
+
+    public var tintDensityPercent: Int {
+        100 - transparencyPercent
+    }
+
+    public var tierDescription: String {
+        switch transparencyPercent {
+        case 80...100: return "极清透明"
+        case 56..<80: return "柔润通透"
+        case 30..<56: return "均衡折射"
+        default: return "高对比色调"
+        }
+    }
+
+    public func clamped() -> GlobalGlassMaterialSettings {
+        let clampedVal = min(max(transparency, 0.0), 1.0)
+        // Quantize to 1% precision so displayed integer value and optical curve stay strictly identical.
+        let quantized = (clampedVal * 100.0).rounded() / 100.0
+        return GlobalGlassMaterialSettings(transparency: quantized)
+    }
+}
+
 public struct LuminaConfig: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var glassDockEnabled: Bool
@@ -154,6 +197,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
     public var appearanceMode: AppearanceMode
     public var mainPageBrightWallpaperStrategy: MainPageBrightWallpaperStrategy
     public var homePortraitLayoutMode: HomePortraitLayoutMode
+    public var glassMaterial: GlobalGlassMaterialSettings
     public var backdrop: BackdropScopeSettings
     public var dmNotification: DMNotificationSettings
 
@@ -170,6 +214,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         appearanceMode: AppearanceMode = .system,
         mainPageBrightWallpaperStrategy: MainPageBrightWallpaperStrategy = .smartInvert,
         homePortraitLayoutMode: HomePortraitLayoutMode = .fullscreenWithBottomGradient,
+        glassMaterial: GlobalGlassMaterialSettings = .default,
         backdrop: BackdropScopeSettings = .default,
         dmNotification: DMNotificationSettings = .default
     ) {
@@ -183,12 +228,14 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.appearanceMode = appearanceMode
         self.mainPageBrightWallpaperStrategy = mainPageBrightWallpaperStrategy
         self.homePortraitLayoutMode = homePortraitLayoutMode
+        self.glassMaterial = glassMaterial
         self.backdrop = backdrop
         self.dmNotification = dmNotification
     }
 
     public func clamped() -> LuminaConfig {
         var copy = self
+        copy.glassMaterial = glassMaterial.clamped()
         copy.backdrop = backdrop.clamped()
         copy.dmNotification = dmNotification.clamped()
         return copy

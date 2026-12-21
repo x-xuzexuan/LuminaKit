@@ -128,6 +128,10 @@ public final class LKDMNotificationCardView: UIView {
     public private(set) var currentPayload: DMNotificationPayload?
     private var cornerRadius: CGFloat
     private var glassStyle: LKGlassStyleVariant
+    private var lastAppearance: ResolvedInterfaceStyle = .dark
+    private var lastBackdropLuminance: Double = 0.25
+    private var lastTier: LKGlassInteractionTier = LKGlassCapabilityProbe.currentTier()
+    private var hasConfiguredContrast = false
 
     public init(
         cornerRadius: CGFloat = CGFloat(LKDesignTokens.bannerCornerRadius),
@@ -268,6 +272,23 @@ public final class LKDMNotificationCardView: UIView {
             previewLabel.trailingAnchor.constraint(equalTo: textContainerView.trailingAnchor),
             previewLabel.bottomAnchor.constraint(equalTo: textContainerView.bottomAnchor),
         ])
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleGlobalGlassChanged),
+            name: LKGlobalGlassThemeController.didChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleGlobalGlassChanged() {
+        guard hasConfiguredContrast else { return }
+        updateMaterialContrast(
+            appearance: lastAppearance,
+            backdropLuminance: lastBackdropLuminance,
+            glassStyle: glassStyle,
+            tier: lastTier
+        )
     }
 
     public func configure(
@@ -302,7 +323,12 @@ public final class LKDMNotificationCardView: UIView {
         glassStyle: LKGlassStyleVariant,
         tier: LKGlassInteractionTier
     ) {
+        self.lastAppearance = appearance
+        self.lastBackdropLuminance = backdropLuminance
         self.glassStyle = glassStyle
+        self.lastTier = tier
+        self.hasConfiguredContrast = true
+
         let clampedLum = min(max(backdropLuminance, 0.0), 1.0)
         // Determine ink polarity from actual backdrop luminance (and appearance when backdrop is neutral).
         let useDarkInk: Bool
@@ -314,20 +340,30 @@ public final class LKDMNotificationCardView: UIView {
             useDarkInk = (appearance == .light)
         }
 
+        let optics = LKGlobalGlassThemeController.shared.resolvedOptics(
+            isDark: !useDarkInk,
+            reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
+        )
+        let resolvedStyle: LKGlassStyleVariant = optics.useClearGlassStyle ? .clear : .regular
+
         if useDarkInk {
             senderLabel.textColor = UIColor(red: 0.067, green: 0.075, blue: 0.082, alpha: 1.0)
             previewLabel.textColor = UIColor(red: 0.11, green: 0.13, blue: 0.16, alpha: 0.94)
             timestampLabel.textColor = UIColor(red: 0.22, green: 0.25, blue: 0.30, alpha: 0.80)
             applyTextLegibilityShadow(enabled: false)
 
-            // Keep Tier 1 pure crystal Liquid Glass (nil or ultra-subtle tint <= 0.10, NEVER 0.56 opaque frost).
-            let tint: UIColor? = (tier == .nativeTier1)
-                ? (clampedLum < 0.68 ? UIColor(white: 1.0, alpha: 0.10) : nil)
-                : UIColor(white: 1.0, alpha: 0.42)
+            let tint: UIColor?
+            if tier == .nativeTier1 {
+                let extraBrightFloor: Double = (clampedLum < 0.68 && optics.tintDensity > 0.03) ? 0.06 : 0.0
+                let alpha = min(0.86, optics.tier1TintAlpha + extraBrightFloor)
+                tint = alpha > 0.004 ? UIColor(white: 0.99, alpha: alpha) : nil
+            } else {
+                tint = UIColor(white: 0.98, alpha: max(0.32, optics.tier2TintAlpha))
+            }
 
             glassSurface.configure(
                 shape: .rounded(cornerRadius),
-                style: glassStyle,
+                style: resolvedStyle,
                 tier: tier,
                 tintColor: tint,
                 updateTint: true,
@@ -341,14 +377,16 @@ public final class LKDMNotificationCardView: UIView {
             timestampLabel.textColor = UIColor.white.withAlphaComponent(0.76)
             applyTextLegibilityShadow(enabled: true)
 
-            // Pure clear/regular Liquid Glass with nil tint on dark scenes so colorful refraction stays rich.
-            let tint: UIColor? = (tier == .nativeTier1)
-                ? nil
-                : UIColor(white: 0.08, alpha: 0.36)
+            let tint: UIColor?
+            if tier == .nativeTier1 {
+                tint = optics.tier1TintAlpha > 0.004 ? UIColor(white: 0.09, alpha: optics.tier1TintAlpha) : nil
+            } else {
+                tint = UIColor(white: 0.08, alpha: max(0.28, optics.tier2TintAlpha))
+            }
 
             glassSurface.configure(
                 shape: .rounded(cornerRadius),
-                style: glassStyle,
+                style: resolvedStyle,
                 tier: tier,
                 tintColor: tint,
                 updateTint: true,

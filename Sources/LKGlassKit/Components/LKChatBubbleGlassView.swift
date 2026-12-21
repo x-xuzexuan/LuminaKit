@@ -9,6 +9,11 @@ import LuminaCore
 public final class LKChatBubbleGlassView: UIView {
     private let glassSurface: LKGlassSurface
     public let messageLabel: UILabel
+    private var lastDirection: LKMessageDirection = .incoming
+    private var lastAppearance: ResolvedInterfaceStyle = .light
+    private var lastBackdropLuminance: Double = 0.5
+    private var lastTier: LKGlassInteractionTier = LKGlassCapabilityProbe.currentTier()
+    private var hasConfigured = false
 
     public init(tier: LKGlassInteractionTier = LKGlassCapabilityProbe.currentTier()) {
         self.glassSurface = LKGlassSurface(
@@ -50,6 +55,18 @@ public final class LKChatBubbleGlassView: UIView {
             messageLabel.trailingAnchor.constraint(equalTo: glassSurface.contentView.trailingAnchor, constant: -14),
             messageLabel.bottomAnchor.constraint(equalTo: glassSurface.contentView.bottomAnchor, constant: -10),
         ])
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleGlobalGlassChanged),
+            name: LKGlobalGlassThemeController.didChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleGlobalGlassChanged() {
+        guard hasConfigured else { return }
+        applyMaterial()
     }
 
     public func configure(
@@ -59,18 +76,28 @@ public final class LKChatBubbleGlassView: UIView {
         backdropLuminance: Double,
         tier: LKGlassInteractionTier = LKGlassCapabilityProbe.currentTier()
     ) {
-        let material = LKChatMaterialTokens.bubbleStyle(
-            appearance: appearance,
-            direction: direction,
-            backdropLuminance: backdropLuminance,
-            reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
-        )
+        self.lastDirection = direction
+        self.lastAppearance = appearance
+        self.lastBackdropLuminance = backdropLuminance
+        self.lastTier = tier
+        self.hasConfigured = true
         messageLabel.text = text
+        applyMaterial()
+    }
+
+    private func applyMaterial() {
+        let material = LKChatMaterialTokens.bubbleStyle(
+            appearance: lastAppearance,
+            direction: lastDirection,
+            backdropLuminance: lastBackdropLuminance,
+            reduceTransparency: UIAccessibility.isReduceTransparencyEnabled,
+            globalTransparency: LKGlobalGlassThemeController.shared.transparency
+        )
         messageLabel.textColor = material.textColor.uiColor
         glassSurface.configure(
             shape: .rounded(CGFloat(LKDesignTokens.chatBubbleCornerRadius)),
             style: material.useClearGlassStyle ? .clear : .regular,
-            tier: tier,
+            tier: lastTier,
             tintColor: material.glassTintColor.uiColor,
             updateTint: true,
             borderColor: material.borderColor.uiColor,

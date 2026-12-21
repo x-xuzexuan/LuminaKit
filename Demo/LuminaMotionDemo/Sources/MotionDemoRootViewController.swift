@@ -28,6 +28,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
     // Interactive playgrounds
     private var demoCircleButtons: [LKGlassCircleButton] = []
     private var demoPillButtons: [LKGlassPillButton] = []
+    private let globalGlassOpacityControl = LKLiquidGlassOpacityControlView()
     private let unreadBadge = LKSolidRedBadge()
     private let tapCounterLabel = UILabel()
     private let wallpaperInfoLabel = UILabel()
@@ -135,7 +136,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         statusTitleLabel.font = .systemFont(ofSize: 17.5, weight: .bold)
-        statusTitleLabel.text = "LuminaMotionDemo · \(LuminaVersion.semanticVersion) (M1.2)"
+        statusTitleLabel.text = "LuminaMotionDemo · \(LuminaVersion.semanticVersion) (M1.3)"
 
         statusDetailLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
         statusDetailLabel.numberOfLines = 0
@@ -332,14 +333,10 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
             self?.refreshAllEnvironment()
         })
 
-        let glassStyleSeg = UISegmentedControl(items: ["透明液态 (.clear)", "标准液态 (.regular)"])
-        glassStyleSeg.selectedSegmentIndex = 0
-        glassStyleSeg.addAction(UIAction { [weak self, weak glassStyleSeg] _ in
-            guard let self, let glassStyleSeg else { return }
-            self.glassStyle = (glassStyleSeg.selectedSegmentIndex == 0) ? .clear : .regular
-            self.refreshAllEnvironment()
-        }, for: .valueChanged)
-        body.addArrangedSubview(labeledRow("液态玻璃光学风格（推荐 .clear）", control: glassStyleSeg))
+        globalGlassOpacityControl.onTransparencyChanged = { [weak self] _ in
+            self?.refreshAllEnvironment()
+        }
+        body.addArrangedSubview(globalGlassOpacityControl)
 
         let bgSeg = UISegmentedControl(items: DemoBackdropPreset.allCases.map(\.displayName))
         bgSeg.selectedSegmentIndex = 0
@@ -418,6 +415,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
             Task { @MainActor [weak self] in
                 guard let self, let image = UIImage(data: data) else { return }
                 self.backdropView.setCustomPhotoWallpaper(image)
+                self.globalGlassOpacityControl.updatePreviewImage(image)
                 self.saveDemoWallpaper(image)
                 self.refreshAllEnvironment()
             }
@@ -426,6 +424,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
 
     private func clearCustomPhotoWallpaper() {
         backdropView.setCustomPhotoWallpaper(nil)
+        globalGlassOpacityControl.updatePreviewImage(nil)
         backdropView.apply(preset: backdropPreset)
         if let url = demoWallpaperURL() {
             try? FileManager.default.removeItem(at: url)
@@ -452,6 +451,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
               let data = try? Data(contentsOf: url),
               let image = UIImage(data: data) else { return }
         backdropView.setCustomPhotoWallpaper(image)
+        globalGlassOpacityControl.updatePreviewImage(image)
     }
 
     // MARK: - Wiring & Triggers
@@ -616,9 +616,14 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
         statusBarPolarity = statusRes.polarity
         setNeedsStatusBarAppearanceUpdate()
 
+        let globalSettings = LKGlobalGlassThemeController.shared.settings
+        let globalOptics = LKGlobalGlassThemeController.shared.resolvedOptics(isDark: resolvedStyle == .dark)
+        self.glassStyle = globalOptics.useClearGlassStyle ? .clear : .regular
+
         for surface in sectionSurfaces {
             surface.configure(style: glassStyle, tier: tier, tintColor: nil, updateTint: true)
         }
+        globalGlassOpacityControl.updateTier(tier)
 
         notificationCoordinator.updateEnvironment(
             appearance: resolvedStyle,
@@ -653,10 +658,10 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
             : "独立 UIWindow"
         let fallbackNote = notificationCoordinator.mountManager.didAutoFallbackToHostOverlay ? "（采样异常回退）" : ""
         let tierLabel = tier == .nativeTier1 ? "Tier 1 原生" : "Tier 2 降级"
-        let styleLabel = glassStyle == .clear ? ".clear 透明液态" : ".regular 标准液态"
+        let styleLabel = "透明 \(globalSettings.transparencyPercent)% · \(globalSettings.tierDescription)"
 
         statusDetailLabel.text = """
-        资源包：\(bundleFound ? "已加载" : "未找到") | 交互：\(tierLabel) | 材质：\(styleLabel)
+        资源包：\(bundleFound ? "已加载" : "未找到") | 交互：\(tierLabel) | 玻璃：\(styleLabel)
         挂载：\(effectiveMountLabel)\(fallbackNote) | 弹性：Y \(String(format: "%.2f", tuning.verticalPopInBounce)) / X \(String(format: "%.2f", tuning.horizontalPopInBounce)) | 零音频
         """
 
@@ -685,6 +690,12 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
             self,
             selector: #selector(handleAccessibilityChanged),
             name: UIAccessibility.reduceMotionStatusDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAccessibilityChanged),
+            name: LKGlobalGlassThemeController.didChangeNotification,
             object: nil
         )
     }

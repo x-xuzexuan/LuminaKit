@@ -126,6 +126,16 @@ public final class MockFloatingChatViewController: UIViewController, UITableView
         setupHierarchy()
         applyEnvironment(appearance: appearance, backdropLuminance: backdropLuminance, tier: tier)
         registerKeyboardObservers()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleGlobalGlassChanged),
+            name: LKGlobalGlassThemeController.didChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleGlobalGlassChanged() {
+        applyEnvironment(appearance: appearance, backdropLuminance: backdropLuminance, tier: tier)
     }
 
     public override func viewDidAppear(_ animated: Bool) {
@@ -327,36 +337,62 @@ public final class MockFloatingChatViewController: UIViewController, UITableView
         inputTextView.textColor = primaryInk
         inputPlaceholderLabel.textColor = secondaryInk
 
+        let globalCtrl = LKGlobalGlassThemeController.shared
+        let reduceTrans = UIAccessibility.isReduceTransparencyEnabled
+        let optics = globalCtrl.resolvedOptics(isDark: !isLight, reduceTransparency: reduceTrans)
+        let styleVariant: LKGlassStyleVariant = optics.useClearGlassStyle ? .clear : .regular
+
+        let chromeAlpha = LKGlobalGlassMaterialCurve.modulateChatOpacity(
+            baseAlpha: isLight ? 0.14 : 0.24,
+            globalTransparency: globalCtrl.transparency,
+            minimumFloor: isLight ? 0.04 : 0.10,
+            maximumCeiling: 0.72,
+            reduceTransparency: reduceTrans
+        )
         chromeSurface.configure(
             shape: .rounded(CGFloat(LKDesignTokens.floatingChatCornerRadius)),
-            style: .clear,
+            style: styleVariant,
             tier: tier,
-            tintColor: isLight
-                ? UIColor(white: 1.0, alpha: 0.14)
-                : UIColor(white: 0.06, alpha: 0.28),
+            tintColor: chromeAlpha > 0.05
+                ? (isLight ? UIColor(white: 0.99, alpha: chromeAlpha) : UIColor(white: 0.07, alpha: chromeAlpha))
+                : nil,
             updateTint: true,
             borderColor: nil,
             updateBorder: true,
             shadowOpacity: 0.24
         )
 
+        let pillAlpha = LKGlobalGlassMaterialCurve.modulateChatOpacity(
+            baseAlpha: isLight ? 0.44 : 0.40,
+            globalTransparency: globalCtrl.transparency,
+            minimumFloor: 0.16,
+            maximumCeiling: 0.84,
+            reduceTransparency: reduceTrans
+        )
         titlePillSurface.configure(
             shape: .capsule,
-            style: .clear,
+            style: styleVariant,
             tier: tier,
             tintColor: isLight
-                ? UIColor(white: 1.0, alpha: 0.56)
-                : UIColor(white: 0.12, alpha: 0.52),
+                ? UIColor(white: 1.0, alpha: pillAlpha)
+                : UIColor(white: 0.12, alpha: pillAlpha),
             updateTint: true
         )
 
+        let inputAlpha = LKGlobalGlassMaterialCurve.modulateChatOpacity(
+            baseAlpha: isLight ? 0.56 : 0.52,
+            globalTransparency: globalCtrl.transparency,
+            minimumFloor: 0.26,
+            maximumCeiling: 0.88,
+            reduceTransparency: reduceTrans
+        )
         inputFieldGlass.configure(
             shape: .capsule,
-            style: .regular,
+            style: styleVariant,
             tier: tier,
             tintColor: isLight
-                ? UIColor(white: 1.0, alpha: 0.70)
-                : UIColor(white: 0.14, alpha: 0.64),
+                ? UIColor(white: 1.0, alpha: inputAlpha)
+                : UIColor(white: 0.14, alpha: inputAlpha),
             updateTint: true,
             borderColor: isLight
                 ? UIColor.black.withAlphaComponent(0.10)

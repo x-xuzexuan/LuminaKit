@@ -10,6 +10,10 @@ public final class LKSecondaryGlassPill: UIView {
     private let stackView: UIStackView
     private let iconView: UIImageView
     private let label: UILabel
+    private var lastAppearance: ResolvedInterfaceStyle = .light
+    private var lastBackdropLuminance: Double = 0.5
+    private var lastTier: LKGlassInteractionTier = LKGlassCapabilityProbe.currentTier()
+    private var hasConfigured = false
 
     public init(tier: LKGlassInteractionTier = LKGlassCapabilityProbe.currentTier()) {
         self.glassSurface = LKGlassSurface(
@@ -63,6 +67,18 @@ public final class LKSecondaryGlassPill: UIView {
             stackView.trailingAnchor.constraint(equalTo: glassSurface.contentView.trailingAnchor, constant: -11),
             stackView.bottomAnchor.constraint(equalTo: glassSurface.contentView.bottomAnchor, constant: -6),
         ])
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleGlobalGlassChanged),
+            name: LKGlobalGlassThemeController.didChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleGlobalGlassChanged() {
+        guard hasConfigured else { return }
+        applyMaterial()
     }
 
     public func configure(
@@ -72,28 +88,44 @@ public final class LKSecondaryGlassPill: UIView {
         backdropLuminance: Double,
         tier: LKGlassInteractionTier = LKGlassCapabilityProbe.currentTier()
     ) {
-        let material = LKChatMaterialTokens.secondaryPillStyle(
-            appearance: appearance,
-            backdropLuminance: backdropLuminance,
-            reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
-        )
+        self.lastAppearance = appearance
+        self.lastBackdropLuminance = backdropLuminance
+        self.lastTier = tier
+        self.hasConfigured = true
         label.text = text
-        label.textColor = material.textColor.uiColor
 
         if let symbolName {
             let symConfig = UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
             iconView.image = UIImage(systemName: symbolName, withConfiguration: symConfig)
-            iconView.tintColor = material.iconColor.uiColor
             iconView.isHidden = false
         } else {
             iconView.image = nil
             iconView.isHidden = true
         }
+        applyMaterial()
+    }
+
+    private func applyMaterial() {
+        let globalTrans = LKGlobalGlassThemeController.shared.transparency
+        let reduceTrans = UIAccessibility.isReduceTransparencyEnabled
+        let optics = LKGlobalGlassMaterialCurve.resolve(
+            transparency: globalTrans,
+            isDark: lastAppearance == .dark,
+            reduceTransparency: reduceTrans
+        )
+        let material = LKChatMaterialTokens.secondaryPillStyle(
+            appearance: lastAppearance,
+            backdropLuminance: lastBackdropLuminance,
+            reduceTransparency: reduceTrans,
+            globalTransparency: globalTrans
+        )
+        label.textColor = material.textColor.uiColor
+        iconView.tintColor = material.iconColor.uiColor
 
         glassSurface.configure(
             shape: .rounded(CGFloat(LKDesignTokens.secondaryPillCornerRadius)),
-            style: .clear,
-            tier: tier,
+            style: optics.useClearGlassStyle ? .clear : .regular,
+            tier: lastTier,
             tintColor: material.glassTintColor.uiColor,
             updateTint: true,
             borderColor: material.borderColor.uiColor,

@@ -118,27 +118,42 @@ public enum LKChatMaterialTokens {
         appearance: ResolvedInterfaceStyle,
         direction: LKMessageDirection,
         backdropLuminance: Double,
-        reduceTransparency: Bool = false
+        reduceTransparency: Bool = false,
+        globalTransparency: Double = GlobalGlassMaterialSettings.default.transparency
     ) -> LKChatBubbleMaterial {
         let clampedLum = min(max(backdropLuminance, 0.0), 1.0)
+        let optics = LKGlobalGlassMaterialCurve.resolve(
+            transparency: globalTransparency,
+            isDark: appearance == .dark,
+            reduceTransparency: reduceTransparency
+        )
         switch appearance {
         case .light:
             let ink = LKRGBAColor(hex: lightModeUnifiedInkHex, alpha: 1.0)
             let secondaryInk = LKRGBAColor(hex: 0x3A3F47, alpha: 0.88)
             let isUltraBrightBackdrop = clampedLum >= 0.72
-            let baseAlpha: Double
+            let rawBase: Double
             if reduceTransparency {
-                baseAlpha = direction == .outgoing ? 0.94 : 0.90
+                rawBase = direction == .outgoing ? 0.94 : 0.90
             } else if isUltraBrightBackdrop {
-                baseAlpha = direction == .outgoing ? 0.82 : 0.76
+                rawBase = direction == .outgoing ? 0.76 : 0.70
             } else {
-                baseAlpha = direction == .outgoing ? 0.70 : 0.62
+                rawBase = direction == .outgoing ? 0.64 : 0.56
             }
+            // Enforce WCAG >= 4.5:1 floor for #111315 even at 100% transparency on dark backdrops.
+            let minFloor: Double = clampedLum < 0.35 ? 0.56 : 0.44
+            let effectiveAlpha = LKGlobalGlassMaterialCurve.modulateChatOpacity(
+                baseAlpha: rawBase,
+                globalTransparency: globalTransparency,
+                minimumFloor: minFloor,
+                maximumCeiling: 0.94,
+                reduceTransparency: reduceTransparency
+            )
 
             // Subtle neutral vs cool tint difference distinguishes sides without ever changing ink polarity.
             let tint = (direction == .outgoing)
-                ? LKRGBAColor(r: 0.95, g: 0.97, b: 1.00, a: baseAlpha)
-                : LKRGBAColor(r: 1.00, g: 1.00, b: 1.00, a: baseAlpha)
+                ? LKRGBAColor(r: 0.95, g: 0.97, b: 1.00, a: effectiveAlpha)
+                : LKRGBAColor(r: 1.00, g: 1.00, b: 1.00, a: effectiveAlpha)
 
             let border = isUltraBrightBackdrop
                 ? LKRGBAColor(r: 0.0, g: 0.0, b: 0.0, a: 0.14)
@@ -151,22 +166,31 @@ public enum LKChatMaterialTokens {
                 borderColor: border,
                 borderWidth: isUltraBrightBackdrop ? 0.75 : LKDesignTokens.hairlineBorderWidth,
                 shadowOpacity: isUltraBrightBackdrop ? 0.12 : 0.07,
-                useClearGlassStyle: false
+                useClearGlassStyle: optics.useClearGlassStyle
             )
 
         case .dark:
             let ink = LKRGBAColor(hex: darkModeUnifiedInkHex, alpha: 1.0)
             let secondaryInk = LKRGBAColor(hex: 0xC9D1DC, alpha: 0.86)
-            let baseAlpha: Double
+            let rawBase: Double
             if reduceTransparency {
-                baseAlpha = direction == .outgoing ? 0.92 : 0.88
+                rawBase = direction == .outgoing ? 0.92 : 0.88
             } else {
-                baseAlpha = direction == .outgoing ? 0.72 : 0.62
+                rawBase = direction == .outgoing ? 0.64 : 0.54
             }
+            // Enforce WCAG >= 4.5:1 floor for #F5F7FA even at 100% transparency on bright backdrops.
+            let minFloor: Double = clampedLum > 0.65 ? (direction == .outgoing ? 0.65 : 0.60) : 0.40
+            let effectiveAlpha = LKGlobalGlassMaterialCurve.modulateChatOpacity(
+                baseAlpha: rawBase,
+                globalTransparency: globalTransparency,
+                minimumFloor: minFloor,
+                maximumCeiling: 0.92,
+                reduceTransparency: reduceTransparency
+            )
 
             let tint = (direction == .outgoing)
-                ? LKRGBAColor(r: 0.16, g: 0.18, b: 0.23, a: baseAlpha)
-                : LKRGBAColor(r: 0.10, g: 0.11, b: 0.14, a: baseAlpha)
+                ? LKRGBAColor(r: 0.16, g: 0.18, b: 0.23, a: effectiveAlpha)
+                : LKRGBAColor(r: 0.10, g: 0.11, b: 0.14, a: effectiveAlpha)
 
             let border = LKRGBAColor(r: 1.0, g: 1.0, b: 1.0, a: direction == .outgoing ? 0.22 : 0.16)
 
@@ -177,7 +201,7 @@ public enum LKChatMaterialTokens {
                 borderColor: border,
                 borderWidth: LKDesignTokens.hairlineBorderWidth,
                 shadowOpacity: 0.22,
-                useClearGlassStyle: false
+                useClearGlassStyle: optics.useClearGlassStyle
             )
         }
     }
@@ -185,12 +209,20 @@ public enum LKChatMaterialTokens {
     public static func secondaryPillStyle(
         appearance: ResolvedInterfaceStyle,
         backdropLuminance: Double,
-        reduceTransparency: Bool = false
+        reduceTransparency: Bool = false,
+        globalTransparency: Double = GlobalGlassMaterialSettings.default.transparency
     ) -> LKSecondaryPillMaterial {
         let isUltraBright = min(max(backdropLuminance, 0.0), 1.0) >= 0.72
         switch appearance {
         case .light:
-            let alpha = reduceTransparency ? 0.86 : (isUltraBright ? 0.68 : 0.52)
+            let rawBase = reduceTransparency ? 0.86 : (isUltraBright ? 0.64 : 0.48)
+            let alpha = LKGlobalGlassMaterialCurve.modulateChatOpacity(
+                baseAlpha: rawBase,
+                globalTransparency: globalTransparency,
+                minimumFloor: 0.36,
+                maximumCeiling: 0.88,
+                reduceTransparency: reduceTransparency
+            )
             return LKSecondaryPillMaterial(
                 textColor: LKRGBAColor(hex: 0x1E2228, alpha: 0.92),
                 iconColor: LKRGBAColor(hex: 0x2F353F, alpha: 0.86),
@@ -201,7 +233,14 @@ public enum LKChatMaterialTokens {
                 borderWidth: LKDesignTokens.hairlineBorderWidth
             )
         case .dark:
-            let alpha = reduceTransparency ? 0.84 : 0.48
+            let rawBase = reduceTransparency ? 0.84 : 0.44
+            let alpha = LKGlobalGlassMaterialCurve.modulateChatOpacity(
+                baseAlpha: rawBase,
+                globalTransparency: globalTransparency,
+                minimumFloor: 0.32,
+                maximumCeiling: 0.86,
+                reduceTransparency: reduceTransparency
+            )
             return LKSecondaryPillMaterial(
                 textColor: LKRGBAColor(hex: 0xEBEEF5, alpha: 0.92),
                 iconColor: LKRGBAColor(hex: 0xCFD7E4, alpha: 0.86),

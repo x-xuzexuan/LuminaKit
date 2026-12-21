@@ -1,7 +1,9 @@
 import UIKit
 import LuminaCore
+import LKGlassKit
 
 /// Live M1 motion parameter tuning sheet (all defaults explicitly labeled as M1 initial tuning values).
+/// Includes synchronized global Liquid Glass transparency slider with explicit numeric percentage readout.
 /// Strictly zero audio controls.
 @MainActor
 public final class MotionTuningDrawerViewController: UIViewController {
@@ -11,6 +13,8 @@ public final class MotionTuningDrawerViewController: UIViewController {
     private let scrollView = UIScrollView()
     private let stackView = UIStackView()
     private var sliderBindings: [(slider: UISlider, valueLabel: UILabel, format: String, getter: (MotionTuningParameters) -> Double)] = []
+    private var glassTransparencySlider: UISlider?
+    private var glassTransparencyValueLabel: UILabel?
 
     public init(
         tuning: MotionTuningParameters,
@@ -78,6 +82,7 @@ public final class MotionTuningDrawerViewController: UIViewController {
     }
 
     private func addParameterRows() {
+        addGlobalGlassTransparencyRow()
         addSliderRow(
             title: "自动收起时长 (2–10s)",
             min: 2.0, max: 10.0, format: "%.1f s",
@@ -143,6 +148,45 @@ public final class MotionTuningDrawerViewController: UIViewController {
         )
     }
 
+    private func addGlobalGlassTransparencyRow() {
+        let container = UIStackView()
+        container.axis = .vertical
+        container.spacing = 6
+
+        let topRow = UIStackView()
+        topRow.axis = .horizontal
+        topRow.distribution = .equalSpacing
+
+        let titleLabel = UILabel()
+        titleLabel.text = "全局液态玻璃透明度 (透明 ↔ 色调)"
+        titleLabel.font = .systemFont(ofSize: 14.5, weight: .semibold)
+
+        let valueLabel = UILabel()
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .bold)
+        valueLabel.textColor = .label
+        let current = LKGlobalGlassThemeController.shared.settings
+        valueLabel.text = "\(current.transparencyPercent)%（色调 \(current.tintDensityPercent)%）"
+
+        topRow.addArrangedSubview(titleLabel)
+        topRow.addArrangedSubview(valueLabel)
+
+        let slider = UISlider()
+        slider.minimumValue = 0.0
+        slider.maximumValue = 1.0
+        slider.value = Float(current.tintDensity)
+        slider.addAction(UIAction { [weak slider, weak valueLabel] _ in
+            guard let slider, let valueLabel else { return }
+            let updated = LKGlobalGlassThemeController.shared.setTintDensity(Double(slider.value))
+            valueLabel.text = "\(updated.transparencyPercent)%（色调 \(updated.tintDensityPercent)%）"
+        }, for: .valueChanged)
+
+        container.addArrangedSubview(topRow)
+        container.addArrangedSubview(slider)
+        stackView.addArrangedSubview(container)
+        self.glassTransparencySlider = slider
+        self.glassTransparencyValueLabel = valueLabel
+    }
+
     private func addSliderRow(
         title: String,
         min: Float,
@@ -192,6 +236,9 @@ public final class MotionTuningDrawerViewController: UIViewController {
 
     @objc private func handleReset() {
         tuning = .m1InitialDefaults
+        let resetGlass = LKGlobalGlassThemeController.shared.resetToDefault()
+        glassTransparencySlider?.value = Float(resetGlass.tintDensity)
+        glassTransparencyValueLabel?.text = "\(resetGlass.transparencyPercent)%（色调 \(resetGlass.tintDensityPercent)%）"
         for binding in sliderBindings {
             let val = binding.getter(tuning)
             binding.slider.value = Float(val)
