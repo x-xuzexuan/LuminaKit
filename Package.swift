@@ -19,6 +19,27 @@ var packageTargets: [Target] = [
         path: "Sources/LKGlassKit"
     ),
     .target(
+        name: "HostBridge",
+        dependencies: ["LuminaCore", "LKGlassKit"],
+        path: "Sources/HostBridge"
+    ),
+    .target(
+        name: "CustomBackdrop",
+        dependencies: ["LuminaCore", "LKGlassKit"],
+        path: "Sources/CustomBackdrop"
+    ),
+    .target(
+        name: "LiquidGlassDock",
+        dependencies: ["LuminaCore", "LKGlassKit", "HostBridge"],
+        path: "Sources/LiquidGlassDock"
+    ),
+    .target(
+        name: "LuminaSettingsUI",
+        dependencies: ["LuminaCore", "LKGlassKit", "CustomBackdrop", "HostBridge"],
+        path: "Sources/LuminaSettingsUI",
+        swiftSettings: enableRecallVault ? [.define("ENABLE_RECALL_VAULT")] : []
+    ),
+    .target(
         name: "FloatingDMNotification",
         dependencies: ["LuminaCore", "LKGlassKit"],
         path: "Sources/FloatingDMNotification"
@@ -34,6 +55,10 @@ var packageTargets: [Target] = [
             "LuminaEntryObjC",
             "LuminaCore",
             "LKGlassKit",
+            "HostBridge",
+            "CustomBackdrop",
+            "LiquidGlassDock",
+            "LuminaSettingsUI",
             "FloatingDMNotification",
             "ChatRoomCanvas",
         ],
@@ -45,6 +70,8 @@ var packageTargets: [Target] = [
         dependencies: [
             "LuminaCore",
             "LKGlassKit",
+            "HostBridge",
+            "CustomBackdrop",
             "FloatingDMNotification",
             "ChatRoomCanvas",
         ],
@@ -71,6 +98,22 @@ let package = Package(
         .library(
             name: "LKGlassKit",
             targets: ["LKGlassKit"]
+        ),
+        .library(
+            name: "HostBridge",
+            targets: ["HostBridge"]
+        ),
+        .library(
+            name: "CustomBackdrop",
+            targets: ["CustomBackdrop"]
+        ),
+        .library(
+            name: "LiquidGlassDock",
+            targets: ["LiquidGlassDock"]
+        ),
+        .library(
+            name: "LuminaSettingsUI",
+            targets: ["LuminaSettingsUI"]
         ),
         .library(
             name: "FloatingDMNotification",

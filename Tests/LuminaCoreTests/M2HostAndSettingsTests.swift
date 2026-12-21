@@ -1,0 +1,234 @@
+import XCTest
+@testable import LuminaCore
+@testable import LKGlassKit
+@testable import HostBridge
+@testable import CustomBackdrop
+
+final class M2HostAndSettingsTests: XCTestCase {
+
+    // MARK: - HostBridge Fail-Closed 6-Scope Classifier
+
+    func testSensitiveAndSystemScreensAlwaysClassifyToOtherPassthrough() {
+        let sensitiveClasses = [
+            "UIAlertController",
+            "PHPickerViewController",
+            "SFSafariViewController",
+            "LuminaSettingsViewController",
+            "AWELoginViewController",
+            "VerificationCaptchaController",
+            "PaymentCashierViewController",
+            "OrderConfirmSheetController",
+            "LiveBroadcastRoomViewController",
+            "CameraRecordCaptureController",
+            "QRCodeScannerViewController",
+        ]
+        for cls in sensitiveClasses {
+            let signal = LKHostViewSignal(
+                className: cls,
+                selectedRootTab: .home,
+                navigationStackDepth: 1,
+                hasChatTextInput: true
+            )
+            XCTAssertEqual(
+                LKHostSceneClassifier.classify(signal),
+                .other,
+                "Sensitive class \(cls) MUST fail-closed to .other"
+            )
+        }
+
+        let systemModal = LKHostViewSignal(
+            className: "CustomSheetController",
+            selectedRootTab: .messages,
+            isSystemModal: true
+        )
+        XCTAssertEqual(LKHostSceneClassifier.classify(systemModal), .other)
+    }
+
+    func testRootTabAndPushedDetailSixScopeRouting() {
+        XCTAssertEqual(
+            LKHostSceneClassifier.classify(LKHostViewSignal(className: "RootFeedVC", selectedRootTab: .home)),
+            .homeFeed
+        )
+        XCTAssertEqual(
+            LKHostSceneClassifier.classify(LKHostViewSignal(className: "RootInboxVC", selectedRootTab: .messages)),
+            .messages
+        )
+        XCTAssertEqual(
+            LKHostSceneClassifier.classify(LKHostViewSignal(className: "RootMineVC", selectedRootTab: .profile)),
+            .profileSelf
+        )
+        XCTAssertEqual(
+            LKHostSceneClassifier.classify(LKHostViewSignal(className: "RootFriendsVC", selectedRootTab: .friends)),
+            .other
+        )
+
+        // Pushed chat room with bottom text input -> .chatRoom (never .messages)
+        let chatSignal = LKHostViewSignal(
+            className: "IMConversationDetailVC",
+            selectedRootTab: .messages,
+            navigationStackDepth: 2,
+            hasChatTextInput: true
+        )
+        XCTAssertEqual(LKHostSceneClassifier.classify(chatSignal), .chatRoom)
+
+        // Pushed other user's profile with Follow + DM buttons -> .profileOther (strictly isolated from .profileSelf)
+        let otherProfileSignal = LKHostViewSignal(
+            className: "AuthorDetailViewController",
+            selectedRootTab: .home,
+            navigationStackDepth: 2,
+            visibleButtonLabels: ["关注", "私信"]
+        )
+        XCTAssertEqual(LKHostSceneClassifier.classify(otherProfileSignal), .profileOther)
+
+        // Unrecognized pushed screen -> fail-closed .other
+        let unknownDetail = LKHostViewSignal(
+            className: "GeneralSettingsVC",
+            selectedRootTab: .profile,
+            navigationStackDepth: 2
+        )
+        XCTAssertEqual(LKHostSceneClassifier.classify(unknownDetail), .other)
+    }
+
+    func testCanonicalTabLabelMatching() {
+        XCTAssertEqual(LKHostSceneClassifier.matchTabKind(from: "首页"), .home)
+        XCTAssertEqual(LKHostSceneClassifier.matchTabKind(from: " 朋友 "), .friends)
+        XCTAssertEqual(LKHostSceneClassifier.matchTabKind(from: "消息"), .messages)
+        XCTAssertEqual(LKHostSceneClassifier.matchTabKind(from: "我"), .profile)
+        XCTAssertNil(LKHostSceneClassifier.matchTabKind(from: "商城"))
+        XCTAssertNil(LKHostSceneClassifier.matchTabKind(from: nil))
+    }
+
+    // MARK: - CustomBackdrop 5-Page Policy & Rollback Rules
+
+    func testFivePageBackdropPolicyIndependentTogglesAndMasterRollback() {
+        var config = LuminaConfig.default
+        config.backdrop.homeEnabled = false
+        config.backdrop.messagesEnabled = true
+        config.backdrop.chatRoomEnabled = true
+        config.backdrop.profileEnabled = true
+        config.backdrop.profileOtherEnabled = false
+        config.backdrop.lightModeDimming = 0.20
+        config.backdrop.darkModeDimming = 0.40
+
+        let brightZones = ZoneLuminanceSnapshot(topChrome: 0.85, middleContent: 0.80, bottomDock: 0.78)
+        let initialPolarity = ZonePolaritySnapshot.uniform(.lightInkOnDarkGlass)
+
+        // Disabled home scope -> no backdrop displayed
+        let homeDec = LKBackdropPolicyResolver.resolve(
+            config: config,
+            scope: .homeFeed,
+            appearance: .light,
+            hasWallpaper: true,
+            rawZones: brightZones,
+            currentPolarity: initialPolarity,
+            isDynamicVideoPlaying: true
+        )
+        XCTAssertFalse(homeDec.shouldDisplayBackdrop)
+        // Dynamic video on home locks polarity statically to lightInkOnDarkGlass
+        XCTAssertEqual(homeDec.zonePolarity, .uniform(.lightInkOnDarkGlass))
+
+        // Enabled messages scope with Smart Invert on bright wallpaper -> dark ink on light glass
+        let msgDec = LKBackdropPolicyResolver.resolve(
+            config: config,
+            scope: .messages,
+            appearance: .light,
+            hasWallpaper: true,
+            rawZones: brightZones,
+            currentPolarity: initialPolarity
+        )
+        XCTAssertTrue(msgDec.shouldDisplayBackdrop)
+        XCTAssertEqual(msgDec.dimmingStrength, 0.20, accuracy: 0.0001)
+        XCTAssertEqual(msgDec.effectiveZones.middleContent, 0.64, accuracy: 0.001)
+        XCTAssertEqual(msgDec.zonePolarity.middleContent, .darkInkOnLightGlass)
+
+        // Disabled profileOther scope -> passthrough
+        let otherDec = LKBackdropPolicyResolver.resolve(
+            config: config,
+            scope: .profileOther,
+            appearance: .dark,
+            hasWallpaper: true,
+            rawZones: brightZones,
+            currentPolarity: initialPolarity
+        )
+        XCTAssertFalse(otherDec.shouldDisplayBackdrop)
+
+        // Chat room in Dark mode strictly locks to lightInkOnDarkGlass even over bright wallpaper
+        let chatDark = LKBackdropPolicyResolver.resolve(
+            config: config,
+            scope: .chatRoom,
+            appearance: .dark,
+            hasWallpaper: true,
+            rawZones: brightZones,
+            currentPolarity: .uniform(.darkInkOnLightGlass)
+        )
+        XCTAssertTrue(chatDark.shouldDisplayBackdrop)
+        XCTAssertEqual(chatDark.dimmingStrength, 0.40, accuracy: 0.0001)
+        XCTAssertEqual(chatDark.zonePolarity, .uniform(.lightInkOnDarkGlass))
+
+        // Master kill-switch immediately disables backdrop on every scope (instant rollback)
+        config.masterEnabled = false
+        let rolledBack = LKBackdropPolicyResolver.resolve(
+            config: config,
+            scope: .messages,
+            appearance: .light,
+            hasWallpaper: true,
+            rawZones: brightZones,
+            currentPolarity: initialPolarity
+        )
+        XCTAssertFalse(rolledBack.shouldDisplayBackdrop)
+
+        // No wallpaper selected -> stays false even if toggles are ON
+        config.masterEnabled = true
+        let noPhoto = LKBackdropPolicyResolver.resolve(
+            config: config,
+            scope: .messages,
+            appearance: .light,
+            hasWallpaper: false,
+            rawZones: brightZones,
+            currentPolarity: initialPolarity
+        )
+        XCTAssertFalse(noPhoto.shouldDisplayBackdrop)
+    }
+
+    // MARK: - Backwards-Compatible v1 -> v2 Config Decoding & Diagnostics
+
+    func testBackwardsCompatibleConfigDecodeAndDiagnosticFormatting() throws {
+        // Simulated v1 JSON missing M2 fields (`masterEnabled`, `dockAutoHideOnScroll`, `backdropMasterEnabled`).
+        let legacyJSON = """
+        {
+          "schemaVersion": 1,
+          "glassDockEnabled": true,
+          "messagesCanvasEnabled": true,
+          "chatRoomCanvasEnabled": true,
+          "profileCanvasEnabled": true,
+          "xHomeFeedEnabled": true,
+          "recallVaultEnabled": false,
+          "appearanceMode": "system",
+          "mainPageBrightWallpaperStrategy": "smartInvert",
+          "homePortraitLayoutMode": "fullscreenWithBottomGradient"
+        }
+        """
+        let decoded = try JSONDecoder().decode(LuminaConfig.self, from: Data(legacyJSON.utf8))
+        XCTAssertTrue(decoded.masterEnabled)
+        XCTAssertTrue(decoded.dockAutoHideOnScroll)
+        XCTAssertTrue(decoded.backdropMasterEnabled)
+        XCTAssertFalse(decoded.recallVaultEnabled)
+        XCTAssertEqual(decoded.glassMaterial.transparencyPercent, 90)
+
+        let diag = LKHostDiagnosticSnapshot(
+            activeScope: .profileSelf,
+            topViewControllerClass: "SampleProfileVC",
+            tabBarAdapterSummary: "标准 UITabBarController 已绑定",
+            detectedTabLabels: ["首页", "朋友", "消息", "我"],
+            selectedTab: .profile,
+            friendsUnreadCount: 2,
+            messagesUnreadCount: 15,
+            isHostHookInstalled: true
+        )
+        let report = diag.formattedReport()
+        XCTAssertTrue(report.contains("0.2.0-m2"))
+        XCTAssertTrue(report.contains("profileSelf"))
+        XCTAssertTrue(report.contains("朋友=2, 消息=15"))
+        XCTAssertTrue(report.contains("已强制验证"))
+    }
+}

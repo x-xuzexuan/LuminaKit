@@ -16,7 +16,7 @@ static void LuminaKitMinimalEntryConstructor(void) {
         gLuminaDidLoad = YES;
 #if TARGET_OS_IPHONE
         os_log_t logger = os_log_create("com.luminakit", "Entry");
-        os_log_info(logger, "LuminaKit minimal M0 entry loaded (no host hooks active).");
+        os_log_info(logger, "LuminaKit M2 entry loaded; dispatching main-queue bootstrap.");
         dispatch_async(dispatch_get_main_queue(), ^{
             Class bootstrapClass = NSClassFromString(@"LKBootstrap");
             SEL sel = NSSelectorFromString(@"bootstrap");

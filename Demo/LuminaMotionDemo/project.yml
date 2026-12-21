@@ -21,6 +21,14 @@ targets:
       - package: LuminaKit
         product: LKGlassKit
       - package: LuminaKit
+        product: HostBridge
+      - package: LuminaKit
+        product: CustomBackdrop
+      - package: LuminaKit
+        product: LiquidGlassDock
+      - package: LuminaKit
+        product: LuminaSettingsUI
+      - package: LuminaKit
         product: FloatingDMNotification
       - package: LuminaKit
         product: ChatRoomCanvas

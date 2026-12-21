@@ -1,0 +1,322 @@
+#if canImport(UIKit)
+import UIKit
+import ObjectiveC.runtime
+import LuminaCore
+
+/// Non-invasive UIKit lifecycle bridge that observes `UIViewController.viewDidAppear(_:)`
+/// and `UIApplication.didBecomeActiveNotification`, keeping `SceneContextRouter`,
+/// `LKHostTabBarAdapter`, primary scroll-hide telemetry, and sanitized diagnostics synchronized.
+///
+/// Safety guarantees:
+/// - Never activates inside `LuminaMotionDemo` (`com.luminakit.motiondemo`) or XCTest processes.
+/// - Always invokes the host's original `viewDidAppear(_:)` IMP FIRST without altering arguments.
+/// - Coalesces rapid transitions to 1 main-thread inspection per runloop tick.
+@MainActor
+public final class LKHostLifecycleObserver {
+    public static let shared = LKHostLifecycleObserver()
+
+    public let router: SceneContextRouter
+    public let tabBarAdapter = LKHostTabBarAdapter()
+
+    public var onSceneChanged: ((SceneScope, UIViewController?, UIWindow?, LKHostTabBarSnapshot) -> Void)?
+    public var onScrollDirectionChanged: ((Bool) -> Void)?
+
+    public private(set) var isInstalled: Bool = false
+    public private(set) var activeViewController: UIViewController?
+    public private(set) var diagnosticSnapshot: LKHostDiagnosticSnapshot = LKHostDiagnosticSnapshot()
+
+    private var inspectionScheduled = false
+    private var scrollObservation: NSKeyValueObservation?
+    private weak var observedScrollView: UIScrollView?
+    private var lastScrollOffsetY: CGFloat = 0
+    private var lastReportedScrollHidden = false
+
+    private init() {
+        self.router = SceneContextRouter(initialScope: .other)
+    }
+
+    public static var isSafeToActivateInCurrentProcess: Bool {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return false
+        }
+        if Bundle.main.bundleIdentifier == "com.luminakit.motiondemo" {
+            return false
+        }
+        return true
+    }
+
+    /// Installs the guarded `UIViewController.viewDidAppear(_:)` observation hook once.
+    @discardableResult
+    public func installIfAllowed() -> Bool {
+        guard !isInstalled, Self.isSafeToActivateInCurrentProcess else {
+            return false
+        }
+        isInstalled = true
+
+        UIViewController.lk_installLifecycleObserverOnce()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppBecameActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+        scheduleInspection()
+        return true
+    }
+
+    public func teardownScrollObserver() {
+        scrollObservation?.invalidate()
+        scrollObservation = nil
+        observedScrollView = nil
+        lastReportedScrollHidden = false
+    }
+
+    internal func notifyViewControllerDidAppear(_ vc: UIViewController) {
+        guard isInstalled else { return }
+        scheduleInspection()
+    }
+
+    @objc private func handleAppBecameActive() {
+        guard isInstalled else { return }
+        scheduleInspection()
+    }
+
+    public func scheduleInspection() {
+        guard !inspectionScheduled else { return }
+        inspectionScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.inspectionScheduled = false
+            self.performInspection()
+        }
+    }
+
+    public func performInspection() {
+        let window = activeKeyWindow()
+        let tabSnapshot = tabBarAdapter.refresh(in: window)
+        let leafVC = window?.rootViewController.flatMap { topVisibleViewController(from: $0) }
+        activeViewController = leafVC
+
+        let scope: SceneScope
+        let topClassName: String
+        if let leafVC {
+            let signal = buildSignal(for: leafVC, tabSnapshot: tabSnapshot)
+            scope = LKHostSceneClassifier.classify(signal)
+            topClassName = signal.className
+        } else {
+            scope = .other
+            topClassName = "None"
+        }
+
+        router.update(scope: scope)
+        diagnosticSnapshot = LKHostDiagnosticSnapshot(
+            activeScope: scope,
+            topViewControllerClass: topClassName,
+            tabBarAdapterSummary: tabSnapshot.mode.summaryText,
+            detectedTabLabels: tabSnapshot.detectedLabels,
+            selectedTab: tabSnapshot.selectedTab,
+            friendsUnreadCount: tabSnapshot.friendsUnreadCount,
+            messagesUnreadCount: tabSnapshot.messagesUnreadCount,
+            isHostHookInstalled: isInstalled
+        )
+
+        attachPrimaryScrollObserverIfAppropriate(for: leafVC, scope: scope)
+        onSceneChanged?(scope, leafVC, window, tabSnapshot)
+    }
+
+    public func activeKeyWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+        for scene in scenes {
+            if let key = scene.windows.first(where: { $0.isKeyWindow && !String(describing: type(of: $0)).hasPrefix("LK") }) {
+                return key
+            }
+            if let normal = scene.windows.first(where: { $0.windowLevel == .normal && !$0.isHidden }) {
+                return normal
+            }
+        }
+        return nil
+    }
+
+    // MARK: - View Controller & Scroll Introspection
+
+    private func topVisibleViewController(from root: UIViewController, depth: Int = 0) -> UIViewController {
+        guard depth < 14 else { return root }
+        if let presented = root.presentedViewController, !presented.isBeingDismissed {
+            return topVisibleViewController(from: presented, depth: depth + 1)
+        }
+        if let nav = root as? UINavigationController, let visible = nav.visibleViewController {
+            return topVisibleViewController(from: visible, depth: depth + 1)
+        }
+        if let tab = root as? UITabBarController, let selected = tab.selectedViewController {
+            return topVisibleViewController(from: selected, depth: depth + 1)
+        }
+        return root
+    }
+
+    private func buildSignal(for vc: UIViewController, tabSnapshot: LKHostTabBarSnapshot) -> LKHostViewSignal {
+        var ancestors: [String] = []
+        var parentCursor = vc.parent
+        var hops = 0
+        while let p = parentCursor, hops < 8 {
+            ancestors.append(NSStringFromClass(type(of: p)))
+            parentCursor = p.parent
+            hops += 1
+        }
+
+        let navDepth = vc.navigationController?.viewControllers.count ?? 1
+        let isPresented = (vc.presentingViewController != nil) || (vc.navigationController?.presentingViewController != nil)
+        let isSystemModal = (vc is UIAlertController)
+            || NSStringFromClass(type(of: vc)).contains("PHPicker")
+            || NSStringFromClass(type(of: vc)).contains("SFSafari")
+
+        let hasChatInput = detectBottomTextInput(in: vc.viewIfLoaded)
+        let buttonLabels = collectShortButtonLabels(in: vc.viewIfLoaded)
+
+        return LKHostViewSignal(
+            className: NSStringFromClass(type(of: vc)),
+            ancestorClassNames: ancestors,
+            navigationTitle: vc.navigationItem.title ?? vc.title,
+            tabBarTitle: vc.tabBarItem?.title,
+            selectedRootTab: tabSnapshot.selectedTab,
+            navigationStackDepth: navDepth,
+            isPresentedModal: isPresented,
+            isSystemModal: isSystemModal,
+            hasChatTextInput: hasChatInput,
+            visibleButtonLabels: buttonLabels
+        )
+    }
+
+    private func detectBottomTextInput(in rootView: UIView?) -> Bool {
+        guard let rootView else { return false }
+        let height = rootView.bounds.height
+        guard height > 200 else { return false }
+        var found = false
+        func scan(_ view: UIView, depth: Int) {
+            guard !found, depth < 8, !view.isHidden, view.alpha > 0.05 else { return }
+            if view is UITextView || view is UITextField {
+                let frame = view.convert(view.bounds, to: rootView)
+                if frame.minY >= height * 0.55 && frame.height <= 140 {
+                    found = true
+                    return
+                }
+            }
+            for sub in view.subviews {
+                scan(sub, depth: depth + 1)
+            }
+        }
+        scan(rootView, depth: 0)
+        return found
+    }
+
+    private func collectShortButtonLabels(in rootView: UIView?) -> [String] {
+        guard let rootView else { return [] }
+        var labels: [String] = []
+        func scan(_ view: UIView, depth: Int) {
+            guard labels.count < 24, depth < 7, !view.isHidden, view.alpha > 0.05 else { return }
+            if let btn = view as? UIButton, let text = btn.currentTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !text.isEmpty, text.count <= 8 {
+                labels.append(text)
+            }
+            for sub in view.subviews {
+                scan(sub, depth: depth + 1)
+            }
+        }
+        scan(rootView, depth: 0)
+        return labels
+    }
+
+    private func attachPrimaryScrollObserverIfAppropriate(for vc: UIViewController?, scope: SceneScope) {
+        guard scope == .messages || scope == .profileSelf || scope == .profileOther,
+              let rootView = vc?.viewIfLoaded,
+              let primaryScroll = findPrimaryVerticalScrollView(in: rootView) else {
+            teardownScrollObserver()
+            onScrollDirectionChanged?(false)
+            return
+        }
+
+        if observedScrollView === primaryScroll {
+            return
+        }
+
+        teardownScrollObserver()
+        observedScrollView = primaryScroll
+        lastScrollOffsetY = primaryScroll.contentOffset.y
+        lastReportedScrollHidden = false
+
+        scrollObservation = primaryScroll.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, let scrollView = self.observedScrollView else { return }
+                self.handleScrollOffsetChanged(scrollView)
+            }
+        }
+    }
+
+    private func handleScrollOffsetChanged(_ scrollView: UIScrollView) {
+        let y = scrollView.contentOffset.y
+        let delta = y - lastScrollOffsetY
+        lastScrollOffsetY = y
+
+        // Always keep dock visible near top or near bottom edge so last row & header are never trapped.
+        let nearTop = y <= -scrollView.adjustedContentInset.top + 28
+        let maxOffset = max(0, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+        let nearBottom = maxOffset > 60 && y >= maxOffset - 36
+
+        let shouldHide: Bool
+        if nearTop || nearBottom {
+            shouldHide = false
+        } else if delta > 14 {
+            shouldHide = true
+        } else if delta < -10 {
+            shouldHide = false
+        } else {
+            return
+        }
+
+        if shouldHide != lastReportedScrollHidden {
+            lastReportedScrollHidden = shouldHide
+            onScrollDirectionChanged?(shouldHide)
+        }
+    }
+
+    private func findPrimaryVerticalScrollView(in root: UIView) -> UIScrollView? {
+        var best: UIScrollView?
+        var bestArea: CGFloat = 0
+        func scan(_ view: UIView, depth: Int) {
+            guard depth < 8, !view.isHidden, view.alpha > 0.05 else { return }
+            if String(describing: type(of: view)).hasPrefix("LK") { return }
+            if let sv = view as? UIScrollView, !sv.isPagingEnabled {
+                let area = sv.bounds.width * sv.bounds.height
+                if area > bestArea && sv.bounds.height >= 260 {
+                    bestArea = area
+                    best = sv
+                }
+            }
+            for sub in view.subviews {
+                scan(sub, depth: depth + 1)
+            }
+        }
+        scan(root, depth: 0)
+        return best
+    }
+}
+
+private extension UIViewController {
+    static func lk_installLifecycleObserverOnce() {
+        let originalSel = #selector(UIViewController.viewDidAppear(_:))
+        let swizzledSel = #selector(UIViewController.lk_swizzled_viewDidAppear(_:))
+        guard let originalMethod = class_getInstanceMethod(UIViewController.self, originalSel),
+              let swizzledMethod = class_getInstanceMethod(UIViewController.self, swizzledSel) else {
+            return
+        }
+        method_exchangeImplementations(originalMethod, swizzledMethod)
+    }
+
+    @objc func lk_swizzled_viewDidAppear(_ animated: Bool) {
+        // Always execute original host implementation first.
+        lk_swizzled_viewDidAppear(animated)
+        LKHostLifecycleObserver.shared.notifyViewControllerDidAppear(self)
+    }
+}
+#endif

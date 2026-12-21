@@ -2,6 +2,10 @@ import UIKit
 import PhotosUI
 import LuminaCore
 import LKGlassKit
+import HostBridge
+import CustomBackdrop
+import LiquidGlassDock
+import LuminaSettingsUI
 import FloatingDMNotification
 import ChatRoomCanvas
 
@@ -35,6 +39,9 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
     private let accessibilityStatusLabel = UILabel()
 
     // Coordinators
+    private let demoConfigStore = LuminaConfigStore()
+    private let demoDockPreview = LKLiquidGlassDockView()
+    private var isDemoDockVisible = false
     private let notificationCoordinator = DMNotificationCoordinator(
         tuning: .m1InitialDefaults,
         mountMode: .hostOverlay
@@ -68,6 +75,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
         super.viewDidLoad()
         setupBackdropAndScroll()
         buildStatusCard()
+        buildM2PreviewSection()
         buildNotificationControlsSection()
         buildButtonPressPlaygroundSection()
         buildEnvironmentSection()
@@ -125,6 +133,26 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
             telemetryHUD.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             telemetryHUD.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
         ])
+
+        demoDockPreview.translatesAutoresizingMaskIntoConstraints = false
+        demoDockPreview.isHidden = true
+        demoDockPreview.setBadges(friends: 2, messages: 12)
+        demoDockPreview.onSelectTab = { [weak self] kind in
+            self?.incrementTapCounter(source: "底栏·\(kind.displayTitle)")
+        }
+        demoDockPreview.onTapSearch = { [weak self] in
+            self?.incrementTapCounter(source: "底栏·搜索")
+        }
+        demoDockPreview.onTapSettings = { [weak self] in
+            self?.presentM2UnifiedSettings()
+        }
+        view.addSubview(demoDockPreview)
+        NSLayoutConstraint.activate([
+            demoDockPreview.topAnchor.constraint(equalTo: view.topAnchor),
+            demoDockPreview.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            demoDockPreview.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            demoDockPreview.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
     }
 
     // MARK: - Section 0: Status Card
@@ -137,7 +165,7 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         statusTitleLabel.font = .systemFont(ofSize: 17.5, weight: .bold)
-        statusTitleLabel.text = "LuminaMotionDemo · \(LuminaVersion.semanticVersion) (M1.7)"
+        statusTitleLabel.text = "LuminaMotionDemo · \(LuminaVersion.semanticVersion) (M2)"
 
         statusDetailLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
         statusDetailLabel.numberOfLines = 0
@@ -158,6 +186,53 @@ public final class MotionDemoRootViewController: UIViewController, PHPickerViewC
             stack.bottomAnchor.constraint(equalTo: statusSurface.contentView.bottomAnchor, constant: -14),
         ])
         contentStack.addArrangedSubview(statusSurface)
+    }
+
+    // MARK: - Section 0.5: M2 Dock & Unified Settings Live Preview
+
+    private func buildM2PreviewSection() {
+        let (card, body) = makeSectionCard(
+            title: "M2. 悬浮液态玻璃底栏 & 统一设置面板",
+            subtitle: "可直接在本 Demo 预览 M2 生产级悬浮底栏（含动态未读红标、独立搜索圆钮、功能入口）与统一设置面板；注入抖音时由 LuminaKit.dylib 自动挂载。"
+        )
+        let row = makeHorizontalRow([
+            makeActionPill(title: "开关悬浮底栏", symbol: "dock.rectangle", prominence: .prominent) { [weak self] in
+                guard let self else { return }
+                self.isDemoDockVisible.toggle()
+                self.demoDockPreview.isHidden = !self.isDemoDockVisible
+                self.demoDockPreview.setScrollHidden(false, animated: true)
+                self.scrollView.contentInset.bottom = self.isDemoDockVisible ? 120 : 0
+            },
+            makeActionPill(title: "打开统一设置", symbol: "slider.horizontal.below.square.filled.and.square", prominence: .clear) { [weak self] in
+                self?.presentM2UnifiedSettings()
+            },
+        ])
+        body.addArrangedSubview(row)
+        contentStack.addArrangedSubview(card)
+    }
+
+    private func presentM2UnifiedSettings() {
+        let settingsVC = LuminaSettingsViewController(
+            configStore: demoConfigStore,
+            wallpaperStore: .shared,
+            diagnosticProvider: { [weak self] in
+                LKHostDiagnosticSnapshot(
+                    activeScope: .other,
+                    topViewControllerClass: "MotionDemoRootViewController (Sandbox)",
+                    tabBarAdapterSummary: "Demo 独立沙箱模式（宿主 Hook 已自动隔离关闭）",
+                    detectedTabLabels: ["首页", "朋友", "消息", "我"],
+                    selectedTab: self?.demoDockPreview.selectedTab,
+                    friendsUnreadCount: 2,
+                    messagesUnreadCount: 12,
+                    isHostHookInstalled: false
+                )
+            }
+        )
+        if let sheet = settingsVC.sheetPresentationController {
+            sheet.detents = [.large()]
+            sheet.prefersGrabberVisible = true
+        }
+        present(settingsVC, animated: true)
     }
 
     // MARK: - Section 1: Floating DM Notification Morph Triggers

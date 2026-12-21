@@ -1,0 +1,300 @@
+import Foundation
+import LuminaCore
+
+/// Canonical 4 root tabs surfaced in the floating Liquid Glass Dock.
+public enum LKHostTabKind: Int, CaseIterable, Codable, Equatable, Sendable {
+    case home = 0
+    case friends = 1
+    case messages = 2
+    case profile = 3
+
+    public var displayTitle: String {
+        switch self {
+        case .home: return "首页"
+        case .friends: return "朋友"
+        case .messages: return "消息"
+        case .profile: return "我"
+        }
+    }
+
+    public var inactiveSymbolName: String {
+        switch self {
+        case .home: return "house"
+        case .friends: return "person.2"
+        case .messages: return "ellipsis.message"
+        case .profile: return "person"
+        }
+    }
+
+    public var activeSymbolName: String {
+        switch self {
+        case .home: return "house.fill"
+        case .friends: return "person.2.fill"
+        case .messages: return "ellipsis.message.fill"
+        case .profile: return "person.fill"
+        }
+    }
+}
+
+/// Public UIKit observable signals used to classify the active host screen into our 6-Scope router.
+/// Strictly clean-room: relies only on standard UIKit properties and generic semantic tokens.
+public struct LKHostViewSignal: Equatable, Sendable {
+    public var className: String
+    public var ancestorClassNames: [String]
+    public var navigationTitle: String?
+    public var tabBarTitle: String?
+    public var selectedRootTab: LKHostTabKind?
+    public var navigationStackDepth: Int
+    public var isPresentedModal: Bool
+    public var isSystemModal: Bool
+    public var hasChatTextInput: Bool
+    public var visibleButtonLabels: [String]
+
+    public init(
+        className: String,
+        ancestorClassNames: [String] = [],
+        navigationTitle: String? = nil,
+        tabBarTitle: String? = nil,
+        selectedRootTab: LKHostTabKind? = nil,
+        navigationStackDepth: Int = 1,
+        isPresentedModal: Bool = false,
+        isSystemModal: Bool = false,
+        hasChatTextInput: Bool = false,
+        visibleButtonLabels: [String] = []
+    ) {
+        self.className = className
+        self.ancestorClassNames = ancestorClassNames
+        self.navigationTitle = navigationTitle
+        self.tabBarTitle = tabBarTitle
+        self.selectedRootTab = selectedRootTab
+        self.navigationStackDepth = max(1, navigationStackDepth)
+        self.isPresentedModal = isPresentedModal
+        self.isSystemModal = isSystemModal
+        self.hasChatTextInput = hasChatTextInput
+        self.visibleButtonLabels = visibleButtonLabels
+    }
+}
+
+/// Sanitized, zero-PII diagnostic snapshot surfaced in LuminaSettingsUI for safe troubleshooting.
+public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
+    public var activeScope: SceneScope
+    public var topViewControllerClass: String
+    public var tabBarAdapterSummary: String
+    public var detectedTabLabels: [String]
+    public var selectedTab: LKHostTabKind?
+    public var friendsUnreadCount: Int
+    public var messagesUnreadCount: Int
+    public var isHostHookInstalled: Bool
+
+    public init(
+        activeScope: SceneScope = .other,
+        topViewControllerClass: String = "Unknown",
+        tabBarAdapterSummary: String = "未检测到宿主底栏（安全透传）",
+        detectedTabLabels: [String] = [],
+        selectedTab: LKHostTabKind? = nil,
+        friendsUnreadCount: Int = 0,
+        messagesUnreadCount: Int = 0,
+        isHostHookInstalled: Bool = false
+    ) {
+        self.activeScope = activeScope
+        self.topViewControllerClass = topViewControllerClass
+        self.tabBarAdapterSummary = tabBarAdapterSummary
+        self.detectedTabLabels = detectedTabLabels
+        self.selectedTab = selectedTab
+        self.friendsUnreadCount = max(0, friendsUnreadCount)
+        self.messagesUnreadCount = max(0, messagesUnreadCount)
+        self.isHostHookInstalled = isHostHookInstalled
+    }
+
+    public func formattedReport() -> String {
+        let tabsDesc = detectedTabLabels.isEmpty ? "无" : detectedTabLabels.joined(separator: " / ")
+        let activeTabDesc = selectedTab?.displayTitle ?? "未定位"
+        return """
+        LuminaKit \(LuminaVersion.semanticVersion) [\(LuminaVersion.milestoneTag)]
+        生命周期桥接: \(isHostHookInstalled ? "已启用" : "未启用（沙箱/关闭）")
+        当前 6-Scope: \(activeScope.rawValue)
+        顶层页面类: \(topViewControllerClass)
+        底栏适配: \(tabBarAdapterSummary)
+        识别标签: \(tabsDesc)（当前: \(activeTabDesc)）
+        动态未读数: 朋友=\(friendsUnreadCount), 消息=\(messagesUnreadCount)
+        零音频约束: \(LuminaVersion.zeroAudioEnforced ? "已强制验证" : "异常")
+        """
+    }
+}
+
+/// Fail-closed 6-Scope classifier for host UIKit view controllers.
+/// Sensitive/unknown/modal scenes ALWAYS resolve to `.other` (pure passthrough).
+public enum LKHostSceneClassifier {
+    private static let excludedClassTokens: [String] = [
+        "uialertcontroller",
+        "phpicker",
+        "sfsafari",
+        "skstore",
+        "luminasettings",
+        "motiondemo",
+        "login",
+        "signin",
+        "auth",
+        "verify",
+        "captcha",
+        "faceid",
+        "payment",
+        "payview",
+        "checkout",
+        "cashier",
+        "orderconfirm",
+        "iap",
+        "livebroadcast",
+        "liveroom",
+        "liveanchor",
+        "camera",
+        "record",
+        "shoot",
+        "capture",
+        "publish",
+        "studio",
+        "composer",
+        "qrcode",
+        "scanner",
+        "scanview",
+        "webview",
+    ]
+
+    private static let chatClassTokens: [String] = [
+        "chatroom",
+        "chatview",
+        "conversationdetail",
+        "imchat",
+        "immessage",
+        "privatechat",
+        "messagedetail",
+        "sessionview",
+        "directmessage",
+    ]
+
+    private static let otherProfileClassTokens: [String] = [
+        "otherprofile",
+        "userprofile",
+        "userhome",
+        "guestprofile",
+        "profiledetail",
+        "authorprofile",
+    ]
+
+    private static let selfProfileClassTokens: [String] = [
+        "selfprofile",
+        "myprofile",
+        "mineprofile",
+        "personalprofile",
+    ]
+
+    private static let messagesInboxClassTokens: [String] = [
+        "messagelist",
+        "conversationlist",
+        "sessionlist",
+        "imlist",
+        "noticecenter",
+        "inbox",
+    ]
+
+    private static let homeFeedClassTokens: [String] = [
+        "homefeed",
+        "recommendfeed",
+        "feedcontainer",
+        "mainfeed",
+    ]
+
+    /// Maps a visible UIKit tab label to one of the 4 canonical dock tabs.
+    public static func matchTabKind(from rawText: String?) -> LKHostTabKind? {
+        guard let rawText else { return nil }
+        let normalized = rawText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !normalized.isEmpty else { return nil }
+
+        if normalized == "首页" || normalized == "推荐" || normalized == "home" {
+            return .home
+        }
+        if normalized == "朋友" || normalized == "好友" || normalized == "friends" {
+            return .friends
+        }
+        if normalized == "消息" || normalized == "私信" || normalized == "messages" || normalized == "inbox" {
+            return .messages
+        }
+        if normalized == "我" || normalized == "我的" || normalized == "me" || normalized == "profile" {
+            return .profile
+        }
+        return nil
+    }
+
+    /// Classifies an observable UIKit view signal into one of the 6 isolated `SceneScope` values.
+    public static func classify(_ signal: LKHostViewSignal) -> SceneScope {
+        if signal.isSystemModal {
+            return .other
+        }
+
+        let loweredClass = signal.className.lowercased()
+        let loweredAncestors = signal.ancestorClassNames.map { $0.lowercased() }
+        let allClasses = [loweredClass] + loweredAncestors
+
+        // 1. Fail-closed safety exclusion FIRST: sensitive/camera/live/payment/system screens always passthrough.
+        for cls in allClasses {
+            for token in excludedClassTokens where cls.contains(token) {
+                return .other
+            }
+        }
+
+        let isDetailOrModal = (signal.navigationStackDepth > 1) || signal.isPresentedModal
+
+        // 2. Pushed detail or modal screens: distinguish Chat Room and Others' Profile strictly from root tabs.
+        if isDetailOrModal {
+            let isChatClass = chatClassTokens.contains { loweredClass.contains($0) }
+            let isInboxClass = messagesInboxClassTokens.contains { loweredClass.contains($0) }
+            if (isChatClass || signal.hasChatTextInput) && !isInboxClass {
+                return .chatRoom
+            }
+
+            let isOtherProfileClass = otherProfileClassTokens.contains { loweredClass.contains($0) }
+            let normalizedButtons = Set(signal.visibleButtonLabels.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+            let hasOtherProfileActionPair = normalizedButtons.contains("私信") &&
+                (normalizedButtons.contains("关注") || normalizedButtons.contains("已关注") || normalizedButtons.contains("互相关注"))
+            if isOtherProfileClass || hasOtherProfileActionPair {
+                return .profileOther
+            }
+
+            return .other
+        }
+
+        // 3. Root tab screens: trust confirmed selected root tab first.
+        if let rootTab = signal.selectedRootTab {
+            switch rootTab {
+            case .home: return .homeFeed
+            case .messages: return .messages
+            case .profile: return .profileSelf
+            case .friends: return .other
+            }
+        }
+
+        // 4. Fallback root heuristics from tabBarTitle / navigationTitle / generic class names.
+        if let tabMatch = matchTabKind(from: signal.tabBarTitle) ?? matchTabKind(from: signal.navigationTitle) {
+            switch tabMatch {
+            case .home: return .homeFeed
+            case .messages: return .messages
+            case .profile: return .profileSelf
+            case .friends: return .other
+            }
+        }
+
+        if messagesInboxClassTokens.contains(where: { loweredClass.contains($0) }) {
+            return .messages
+        }
+        if selfProfileClassTokens.contains(where: { loweredClass.contains($0) }) {
+            return .profileSelf
+        }
+        if homeFeedClassTokens.contains(where: { loweredClass.contains($0) }) {
+            return .homeFeed
+        }
+
+        return .other
+    }
+}

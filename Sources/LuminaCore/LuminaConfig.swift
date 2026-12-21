@@ -79,6 +79,28 @@ public struct BackdropScopeSettings: Codable, Equatable, Sendable {
             lightModeDimming: min(max(lightModeDimming, 0.0), 0.65)
         )
     }
+
+    public func isEnabled(for scope: SceneScope) -> Bool {
+        switch scope {
+        case .homeFeed: return homeEnabled
+        case .messages: return messagesEnabled
+        case .chatRoom: return chatRoomEnabled
+        case .profileSelf: return profileEnabled
+        case .profileOther: return profileOtherEnabled
+        case .other: return false
+        }
+    }
+
+    public var normalizedBlurStrength: Double {
+        min(max(blurRadius / 32.0, 0.0), 1.0)
+    }
+
+    public func dimming(for style: ResolvedInterfaceStyle) -> Double {
+        switch style {
+        case .light: return min(max(lightModeDimming, 0.0), 0.65)
+        case .dark: return min(max(darkModeDimming, 0.0), 0.85)
+        }
+    }
 }
 
 /// DM notification settings. Strictly silent by design: zero audio fields exist.
@@ -187,7 +209,11 @@ public struct GlobalGlassMaterialSettings: Codable, Equatable, Sendable {
 
 public struct LuminaConfig: Codable, Equatable, Sendable {
     public var schemaVersion: Int
+    /// Global master switch for immediate, zero-restart rollback inside the host app.
+    public var masterEnabled: Bool
     public var glassDockEnabled: Bool
+    public var dockAutoHideOnScroll: Bool
+    public var backdropMasterEnabled: Bool
     public var messagesCanvasEnabled: Bool
     public var chatRoomCanvasEnabled: Bool
     public var profileCanvasEnabled: Bool
@@ -203,9 +229,31 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
 
     public static let `default` = LuminaConfig()
 
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case masterEnabled
+        case glassDockEnabled
+        case dockAutoHideOnScroll
+        case backdropMasterEnabled
+        case messagesCanvasEnabled
+        case chatRoomCanvasEnabled
+        case profileCanvasEnabled
+        case xHomeFeedEnabled
+        case recallVaultEnabled
+        case appearanceMode
+        case mainPageBrightWallpaperStrategy
+        case homePortraitLayoutMode
+        case glassMaterial
+        case backdrop
+        case dmNotification
+    }
+
     public init(
-        schemaVersion: Int = 1,
+        schemaVersion: Int = 2,
+        masterEnabled: Bool = true,
         glassDockEnabled: Bool = true,
+        dockAutoHideOnScroll: Bool = true,
+        backdropMasterEnabled: Bool = true,
         messagesCanvasEnabled: Bool = true,
         chatRoomCanvasEnabled: Bool = true,
         profileCanvasEnabled: Bool = true,
@@ -219,7 +267,10 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         dmNotification: DMNotificationSettings = .default
     ) {
         self.schemaVersion = schemaVersion
+        self.masterEnabled = masterEnabled
         self.glassDockEnabled = glassDockEnabled
+        self.dockAutoHideOnScroll = dockAutoHideOnScroll
+        self.backdropMasterEnabled = backdropMasterEnabled
         self.messagesCanvasEnabled = messagesCanvasEnabled
         self.chatRoomCanvasEnabled = chatRoomCanvasEnabled
         self.profileCanvasEnabled = profileCanvasEnabled
@@ -231,6 +282,26 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.glassMaterial = glassMaterial
         self.backdrop = backdrop
         self.dmNotification = dmNotification
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 2
+        self.masterEnabled = try c.decodeIfPresent(Bool.self, forKey: .masterEnabled) ?? true
+        self.glassDockEnabled = try c.decodeIfPresent(Bool.self, forKey: .glassDockEnabled) ?? true
+        self.dockAutoHideOnScroll = try c.decodeIfPresent(Bool.self, forKey: .dockAutoHideOnScroll) ?? true
+        self.backdropMasterEnabled = try c.decodeIfPresent(Bool.self, forKey: .backdropMasterEnabled) ?? true
+        self.messagesCanvasEnabled = try c.decodeIfPresent(Bool.self, forKey: .messagesCanvasEnabled) ?? true
+        self.chatRoomCanvasEnabled = try c.decodeIfPresent(Bool.self, forKey: .chatRoomCanvasEnabled) ?? true
+        self.profileCanvasEnabled = try c.decodeIfPresent(Bool.self, forKey: .profileCanvasEnabled) ?? true
+        self.xHomeFeedEnabled = try c.decodeIfPresent(Bool.self, forKey: .xHomeFeedEnabled) ?? true
+        self.recallVaultEnabled = try c.decodeIfPresent(Bool.self, forKey: .recallVaultEnabled) ?? false
+        self.appearanceMode = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode) ?? .system
+        self.mainPageBrightWallpaperStrategy = try c.decodeIfPresent(MainPageBrightWallpaperStrategy.self, forKey: .mainPageBrightWallpaperStrategy) ?? .smartInvert
+        self.homePortraitLayoutMode = try c.decodeIfPresent(HomePortraitLayoutMode.self, forKey: .homePortraitLayoutMode) ?? .fullscreenWithBottomGradient
+        self.glassMaterial = try c.decodeIfPresent(GlobalGlassMaterialSettings.self, forKey: .glassMaterial) ?? .default
+        self.backdrop = try c.decodeIfPresent(BackdropScopeSettings.self, forKey: .backdrop) ?? .default
+        self.dmNotification = try c.decodeIfPresent(DMNotificationSettings.self, forKey: .dmNotification) ?? .default
     }
 
     public func clamped() -> LuminaConfig {

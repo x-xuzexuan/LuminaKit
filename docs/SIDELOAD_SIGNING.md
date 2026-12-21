@@ -1,43 +1,39 @@
-# LuminaKit 签名与安装指南（M0 / M1 未签名 CI 产物）
+# LuminaKit 签名与安装指南（M2 未签名 CI 产物）
 
-GitHub Actions 云端编译产出的 `LuminaMotionDemo-unsigned.ipa`、`LuminaKit.dylib` 与 `LuminaKitResources.bundle` 均为 **未签名 `arm64` 产物**，不包含任何证书或私钥。请在个人设备侧自行使用你的 Apple ID 或个人证书签名安装。
-
----
-
-## 1. M0 / M1 阶段：安装独立动画验证 App（`LuminaMotionDemo-unsigned.ipa`）
-
-> 此阶段**完全不接触抖音 IPA**，仅安装独立验证 App 测试打包链路与真机动效手感。
-
-### 方式 A：SideStore / AltStore（推荐个人自签，免费 Apple ID 7 天自动续签）
-1. 从 GitHub Actions 对应构建页面的 **Artifacts** 下载 `LuminaKit-M0-ios-arm64.zip` 并解压，获得 `LuminaMotionDemo-unsigned.ipa`。
-2. 将 `LuminaMotionDemo-unsigned.ipa` 传至 iPhone「文件」App（AirDrop / iCloud Drive / 局域网传输均可）。
-3. 打开 **SideStore**（或 AltStore）→ 点击左上角 **`+`** → 选择 `LuminaMotionDemo-unsigned.ipa`。
-4. 等待重签与安装完成；首次启动前在「设置 → 通用 → VPN 与设备管理」信任你的开发者证书，并确保已开启「开发者模式」。
-
-### 方式 B：Feather / ESign / LCSign（使用个人开发证书或自备 P12 + Provisioning Profile）
-1. 导入 `LuminaMotionDemo-unsigned.ipa`。
-2. 保持 Bundle ID（`com.luminakit.motiondemo`，或改为与你描述文件匹配的自定义 ID），选择对应证书签名并安装。
-
-### 方式 C：macOS + Xcode / `ios-deploy`（若有本地 Mac）
-1. 在 `Demo/LuminaMotionDemo` 执行 `xcodegen generate` 并用 Xcode 打开 `LuminaMotionDemo.xcodeproj`。
-2. 在 **Signing & Capabilities** 选择你的 Personal Team 并连接真机 `Cmd + R` 运行。
+GitHub Actions 云端编译产出的 `LuminaKit.dylib`、`LuminaKitResources.bundle` 与 `LuminaMotionDemo-unsigned.ipa` 均为 **未签名 `arm64` 产物**，不包含任何证书或私钥。请在个人设备侧使用你的 Apple ID 或个人证书签名安装。
 
 ---
 
-## 2. M2+ 阶段预告：`.dylib` 与 `.bundle` 注入说明（M1 确认前暂不执行）
+## 1. M2 阶段：自签注入抖音 IPA（`LuminaKit.dylib` + `LuminaKitResources.bundle`）
 
-> **注意**：M0 与 M1 仅验证 `.dylib` 和 `.bundle` 产物格式正确（`arm64` Mach-O、`@rpath/LuminaKit.dylib`、独立资源包），**在 M1 动画验收确认前请勿注入宿主 App**。
+> M2 包含：**安全 6-Scope 宿主路由（HostBridge）+ 液态玻璃悬浮底栏 + 5 页自定义相册壁纸 + 统一设置面板（含全局透明度与可上下滑动个人主页预览）+ 一键无重启回滚 + 宿主诊断报告**。
+> 全程原创 Clean-Room、零音频、不修改抖音账号/支付/校验逻辑；若未识别到底栏会自动安全透传保留原底栏。
 
-届时（M2 之后）标准自签注入结构为：
-1. 将 `LuminaKit.dylib` 放入目标未加密 `.app/Frameworks/LuminaKit.dylib`（或 `.app/` 根目录，匹配 `install_name` `@rpath/LuminaKit.dylib`）；
-2. 将 `LuminaKitResources.bundle` 放入目标 `.app/LuminaKitResources.bundle`；
-3. 使用注入工具（如 `insert_dylib` / `optool` / Feather / ESign 内置注入）向主可执行文件添加 `LC_LOAD_DYLIB` 指向 `@rpath/LuminaKit.dylib`；
-4. 使用你的签名工具对 `.app` 及其 `Frameworks/LuminaKit.dylib` 统一签名打包安装。
+### 推荐方式：使用 ESign / Feather / 轻松签 / Sideloadly 注入并签名
+1. 从 GitHub Actions 对应构建页面的 **Artifacts** 下载 `LuminaKit-M0-ios-arm64.zip`（或本地 `dist/LuminaKit-M0-ios-arm64/`），取出：
+   - **`LuminaKit.dylib`**（核心动态库，`install_name` = `@rpath/LuminaKit.dylib`）
+   - **`LuminaKitResources.bundle`**（原创资源包，零音频）
+2. 准备你自己的未加密抖音 `.ipa`（仅限个人自用）。
+3. 在签名工具的「注入动态库 / 添加资源」界面：
+   - 添加动态库：`LuminaKit.dylib`（工具会自动放入 `Payload/*.app/Frameworks/LuminaKit.dylib` 并写入 `LC_LOAD_DYLIB` `@rpath/LuminaKit.dylib`）；
+   - 添加资源目录：`LuminaKitResources.bundle` 到 `Payload/*.app/LuminaKitResources.bundle`。
+4. 使用你的个人开发者证书（或自备 P12 + Provisioning Profile）对整包及 `Frameworks/LuminaKit.dylib` 统一签名并安装。
+5. 打开抖音后：
+   - 点击右下角悬浮的 **「功能」** 液态玻璃胶囊即可打开统一设置面板；
+   - 可在设置内选择相册壁纸、调节 5 页开关、模糊/暗化、全局液态玻璃透明度（带 420pt 可上下滑动个人主页预览）；
+   - **安全回滚**：若遇到任何界面适配问题，打开「功能」→ 关闭 **「启用 LuminaKit 总开关」** 即可零重启瞬间还原抖音原生底栏与背景；
+   - **宿主排障**：在设置底部「宿主诊断与恢复默认」卡片点击 **「复制诊断报告」**（仅含公开 UIKit 类名与底栏适配状态，无任何个人隐私），即可用于精确微调下一版适配规则。
+
+---
+
+## 2. 独立沙箱体验：`LuminaMotionDemo-unsigned.ipa`
+
+除了直接注入抖音，本次产物仍同步提供独立的 `LuminaMotionDemo-unsigned.ipa`（内置 M1 通知弹窗/按压/悬浮聊天窗验证 + M2 悬浮底栏与统一设置沙箱预览，且宿主生命周期 Hook 在 Demo 中自动隔离关闭），可直接通过 SideStore / AltStore / Feather 签名安装体验。
 
 ---
 
 ## 3. 产物自检清单（下载 CI 产物后可核对）
 - `dist/sdk-probe-report.txt`：核对实际构建使用的 `xcodebuild -version`、`xcrun --sdk iphoneos --show-sdk-version` 及真实 SDK 头文件探测输出；
-- `dist/LuminaMotionDemo-unsigned.ipa`：解压后包含 `Payload/LuminaMotionDemo.app/LuminaMotionDemo`（`arm64`）与内嵌 `LuminaKitResources.bundle`；
 - `dist/LuminaKit.dylib`：`Mach-O 64-bit dynamically linked shared library arm64`，`install_name` 为 `@rpath/LuminaKit.dylib`；
-- `dist/LuminaKitResources.bundle`：仅含 `Info.plist` 与原创资源，绝无音频文件或第三方素材。
+- `dist/LuminaKitResources.bundle`：仅含 `Info.plist` 与原创资源，绝无音频文件或第三方素材；
+- `dist/LuminaMotionDemo-unsigned.ipa`：解压后包含 `Payload/LuminaMotionDemo.app/LuminaMotionDemo`（`arm64`）与内嵌 `LuminaKitResources.bundle`。
