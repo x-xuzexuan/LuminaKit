@@ -135,6 +135,8 @@ public final class LKHostTabBarAdapter {
     private weak var customBarContainer: UIView?
     private var customBindings: [LKHostTabKind: CustomTabBinding] = [:]
     private var inferredCustomSelectedTab: LKHostTabKind?
+    private var lastFullScanAt: TimeInterval = -10
+    private var lastFullScanBarSize: CGSize = .zero
 
     private var isHostBarCurrentlyHidden = false
     private var savedHostBarAlpha: CGFloat = 1.0
@@ -162,6 +164,22 @@ public final class LKHostTabBarAdapter {
     public func refresh(in window: UIWindow?) -> LKHostTabBarSnapshot {
         guard let window, let rootVC = window.rootViewController else {
             snapshot = .unbound
+            return snapshot
+        }
+
+        // Light path: a bound custom bar is still alive and was fully scanned recently -> only refresh the
+        // cheap dynamic bits (selected tab + badges). Full hierarchy walks every tap froze the UI on rapid taps.
+        let nowTs = CACurrentMediaTime()
+        if snapshot.mode == .customBottomStrip,
+           let alive = customBarContainer, alive.window === window,
+           !customBindings.isEmpty,
+           nowTs - lastFullScanAt < 1.2,
+           alive.bounds.size == lastFullScanBarSize {
+            let selected = inferSelectedCustomTab(from: customBindings, backingTabVC: standardTabBarController) ?? inferredCustomSelectedTab
+            inferredCustomSelectedTab = selected
+            snapshot.selectedTab = selected
+            snapshot.friendsUnreadCount = extractTabBadge(in: customBindings[.friends])
+            snapshot.messagesUnreadCount = extractTabBadge(in: customBindings[.messages])
             return snapshot
         }
 
@@ -211,6 +229,8 @@ public final class LKHostTabBarAdapter {
             standardTabIndexMap.removeAll()
             customBarContainer = match.container
             customBindings = match.bindings
+            lastFullScanAt = CACurrentMediaTime()
+            lastFullScanBarSize = match.container.bounds.size
 
             let detectedSelected = inferSelectedCustomTab(from: match.bindings, backingTabVC: effectiveTabVC) ?? inferredCustomSelectedTab
             inferredCustomSelectedTab = detectedSelected
@@ -242,6 +262,14 @@ public final class LKHostTabBarAdapter {
                 friendsUnreadCount: friendsBadge,
                 messagesUnreadCount: messagesBadge
             )
+            return snapshot
+        }
+
+        // Transient scan miss (host hid/moved its own bar during a push/pop): keep the shield and the last
+        // good binding while the bound bar is still alive, instead of restoring the native bar (which flashed
+        // the original bar + `[+]` over search/live/chat pages).
+        if snapshot.mode == .customBottomStrip, let alive = customBarContainer, alive.window != nil,
+           LKHostTabBarSuppressor.shared.isSuppressing {
             return snapshot
         }
 
@@ -297,18 +325,15 @@ public final class LKHostTabBarAdapter {
 
     public func restoreHostTabBarIfNeeded() {
         resetContainerAlignmentImmediately()
+        // The suppressor restores the host's most recent REQUESTED alpha/hidden/interaction (e.g. hidden=true on
+        // pushed pages). Never overwrite them with stale values captured at bind time (that re-showed the bar
+        // on search/live/chat pages).
         LKHostTabBarSuppressor.shared.restore()
         guard isHostBarCurrentlyHidden else { return }
         if let bar = standardTabBarController?.tabBar, snapshot.mode == .standardUITabBar {
-            bar.alpha = savedHostBarAlpha
-            bar.isHidden = savedHostBarHidden
-            bar.isUserInteractionEnabled = savedHostBarInteraction
             bar.transform = savedContainerTransform
         }
         if let container = customBarContainer {
-            container.alpha = savedHostBarAlpha
-            container.isHidden = savedHostBarHidden
-            container.isUserInteractionEnabled = savedHostBarInteraction
             container.transform = savedContainerTransform
         }
         isHostBarCurrentlyHidden = false
@@ -365,16 +390,18 @@ public final class LKHostTabBarAdapter {
 
             let pointInContainer = container.convert(windowPoint, from: window)
             let candidate = container.hitTest(pointInContainer, with: event)
-            // Hard guard: never route a core tab tap onto the suppressed center `+` button or stray UIControl.
+            // Strict slot guard: the aligned hit must belong to THIS tab's own slot view. Anything else
+            // (center `+` Camera, neighbouring slot, stray control) falls back to the slot's known touch target.
+            guard let raw = binding.rawTouchTarget else { return candidate }
+            guard let candidate, candidate !== container else { return raw }
             if let suppressedPlus = LKHostTabBarSuppressor.shared.suppressedCenterControl,
-               let candidate,
                (candidate === suppressedPlus || candidate.isDescendant(of: suppressedPlus)) {
-                return binding.rawTouchTarget
+                return raw
             }
-            if binding.controlTarget == nil, let ctrl = candidate as? UIControl, ctrl !== binding.rawTouchTarget {
-                return binding.rawTouchTarget
+            if candidate === raw || candidate.isDescendant(of: raw) || raw.isDescendant(of: candidate) {
+                return candidate
             }
-            return candidate ?? binding.rawTouchTarget
+            return raw
         }
 
         lastRedirectTimestamp = ts
@@ -493,7 +520,7 @@ public final class LKHostTabBarAdapter {
 
     /// Safely locates and invokes the active screen's native Search button (top chrome region, y <= 170pt).
     @discardableResult
-    public func triggerHostSearch(in window: UIWindow?) -> Bool {
+    public func triggerHostSearch(in window: UIWindow?, preferRightmost: Bool = true) -> Bool {
         guard let window else {
             recordActionDiagnostic("search err=noWindow")
             return false
@@ -514,8 +541,51 @@ public final class LKHostTabBarAdapter {
                 return true
             }
         }
-        recordActionDiagnostic("search path=MISS(cands=\(candidates.count))")
+
+        // Fallback: geometry-ranked interactive icons in the top chrome (home: rightmost = Search;
+        // Messages / Profile: second from right = Search, rightmost = `+` / menu).
+        let icons = collectTopInteractiveIcons(in: window)
+        let ordered = preferRightmost ? Array(icons.reversed()) : (icons.count >= 2 ? [icons[icons.count - 2]] : [])
+        for icon in ordered.prefix(1) {
+            if let control = findVerifiedActionableControl(around: icon, stoppingAt: window),
+               fireVerifiedControl(control, inside: nil) {
+                recordActionDiagnostic("search path=GeoCtrl(\(shortClassName(control)))")
+                return true
+            }
+            if icon.accessibilityActivate() {
+                recordActionDiagnostic("search path=GeoAcc(\(shortClassName(icon)))")
+                return true
+            }
+        }
+        let summary = icons.map { "\(shortClassName($0))@\(Int($0.convert($0.bounds, to: window).midX))" }.joined(separator: ",")
+        recordActionDiagnostic("search path=MISS(cands=\(candidates.count),icons=[\(summary)])")
         return false
+    }
+
+    private func collectTopInteractiveIcons(in window: UIWindow) -> [UIView] {
+        var results: [UIView] = []
+        func walk(_ view: UIView, depth: Int) {
+            guard depth < 12, !view.isHidden, view.alpha > 0.05 else { return }
+            if shortClassName(view).hasPrefix("LK") { return }
+            let frame = view.convert(view.bounds, to: window)
+            if frame.minY >= 30 && frame.maxY <= 170 && frame.width >= 24 && frame.width <= 64
+                && frame.height >= 24 && frame.height <= 64 {
+                let interactive = (view is UIControl)
+                    || (view.gestureRecognizers?.contains(where: { $0 is UITapGestureRecognizer }) == true)
+                    || view.accessibilityTraits.contains(.button)
+                if interactive && view.isUserInteractionEnabled {
+                    results.append(view)
+                    return
+                }
+            }
+            for sub in view.subviews {
+                walk(sub, depth: depth + 1)
+            }
+        }
+        walk(window, depth: 0)
+        return results.sorted {
+            $0.convert($0.bounds, to: window).midX < $1.convert($1.bounds, to: window).midX
+        }
     }
 
     // MARK: - Private Discovery & Strict Validation Helpers

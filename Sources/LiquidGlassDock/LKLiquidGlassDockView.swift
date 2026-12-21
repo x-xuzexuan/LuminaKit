@@ -124,14 +124,9 @@ public final class LKLiquidGlassDockView: UIView {
                     if let zone = LKNativeDockSlotGeometry.classify(pointX: pInTabBar.x, barWidth: nativeVC.tabBar.bounds.width) {
                         switch zone {
                         case .search:
-                            if let directSearch = resolveDirectSearchTouchTarget?() {
-                                let ts = event?.timestamp ?? CACurrentMediaTime()
-                                if abs(ts - lastRedirectEventTimestamp) > 0.06 {
-                                    lastRedirectEventTimestamp = ts
-                                    onDiagnosticEvent?("nativeSearch:directTouch -> \(String(describing: type(of: directSearch)))")
-                                }
-                                return directSearch
-                            }
+                            // Always route Search through the native UISearchTab -> `onTapSearch` -> host search trigger.
+                            // (Returning a host view located at the TOP of the screen as the touch target made its
+                            // tap recognizers fail because the finger is outside that view's bounds.)
                             return hit
                         case .tab(let idx):
                             if let kind = LKHostTabKind(rawValue: idx),

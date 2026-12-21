@@ -52,6 +52,7 @@ public final class LKHostLifecycleObserver {
     public private(set) var diagnosticSnapshot: LKHostDiagnosticSnapshot = LKHostDiagnosticSnapshot()
 
     private var inspectionScheduled = false
+    private var shieldTimer: Timer?
     private var scrollObservation: NSKeyValueObservation?
     private weak var observedScrollView: UIScrollView?
     private var lastScrollOffsetY: CGFloat = 0
@@ -94,7 +95,28 @@ public final class LKHostLifecycleObserver {
         )
         scheduleInspection()
         scheduleColdLaunchShieldBurst()
+        startShieldGuard()
         return true
+    }
+
+    /// 0.25s guard tick: re-enforces the host-bar shield through any path the setter hooks cannot see and
+    /// triggers a fresh scan when the bound bar was replaced/detached (host recreates bars per page).
+    private func startShieldGuard() {
+        guard shieldTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.shieldTick()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        shieldTimer = timer
+    }
+
+    private func shieldTick() {
+        guard isInstalled else { return }
+        if LKHostTabBarSuppressor.shared.reinforceIfNeeded() {
+            scheduleInspection()
+        }
     }
 
     public func recordActionDiagnostic(_ text: String) {

@@ -33,6 +33,24 @@ public enum LKCenterControlFilter {
     }
 }
 
+/// Pure-Swift decision of which values a shielded host bar instance must carry.
+public struct LKShieldTarget: Equatable, Sendable {
+    public var alpha: CGFloat
+    public var hidden: Bool
+    public var interaction: Bool
+
+    public static let locked = LKShieldTarget(alpha: 0.0, hidden: true, interaction: false)
+    public static let alignedTouch = LKShieldTarget(
+        alpha: LKTabBarAlignmentMath.invisibleTouchAliveAlpha,
+        hidden: false,
+        interaction: true
+    )
+
+    public static func resolve(isAlignedInstance: Bool) -> LKShieldTarget {
+        isAlignedInstance ? .alignedTouch : .locked
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 import ObjectiveC.runtime
@@ -56,75 +74,78 @@ private struct LKClassOrigIMPs {
     var hitTest: LKHitTestIMP?
 }
 
-/// Zero-ARC, zero-`MainActor.assumeIsolated`, `os_unfair_lock`-protected raw state read by
-/// plain `@convention(c)` method implementations installed on the single host bar subclass.
-///
-/// Using pure C function pointers with `UnsafeRawPointer` eliminates `imp_implementationWithBlock`
-/// heap trampolines, avoids `objc_retain` during `dealloc`, and cannot trap Swift 6 executor checks.
+/// Zero-ARC raw state read by plain `@convention(c)` method implementations installed on the single
+/// host bar class. Class-level: EVERY instance of the shielded class is forced locked while suppressing
+/// (host may recreate the bar per tab/page), except the single instance inside an aligned-touch window.
 private final class LKShieldRawState: @unchecked Sendable {
     static let shared = LKShieldRawState()
 
-    private var lock = os_unfair_lock_s()
-    private var barPtr: UnsafeRawPointer?
+    private let lock: UnsafeMutablePointer<os_unfair_lock_s>
+    private var boundPtr: UnsafeRawPointer?
+    private var alignedPtr: UnsafeRawPointer?
     private var isSuppressing = false
-    private var isBlockingHitTest = false
     private var bypassDepth = 0
     private var lastRequestedAlpha: CGFloat = 1.0
     private var lastRequestedHidden = false
     private var lastRequestedInteraction = true
     private var origIMPs: [UInt: LKClassOrigIMPs] = [:]
 
+    private init() {
+        lock = UnsafeMutablePointer<os_unfair_lock_s>.allocate(capacity: 1)
+        lock.initialize(to: os_unfair_lock_s())
+    }
+
     func hasInstalled(classKey: UInt) -> Bool {
-        os_unfair_lock_lock(&lock)
-        defer { os_unfair_lock_unlock(&lock) }
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
         return origIMPs[classKey] != nil
     }
 
     func registerOrigIMPs(classKey: UInt, _ imps: LKClassOrigIMPs) {
-        os_unfair_lock_lock(&lock)
+        os_unfair_lock_lock(lock)
         origIMPs[classKey] = imps
-        os_unfair_lock_unlock(&lock)
+        os_unfair_lock_unlock(lock)
     }
 
-    func setActive(barPtr: UnsafeRawPointer?, suppressing: Bool, blockingHitTest: Bool) {
-        os_unfair_lock_lock(&lock)
-        self.barPtr = barPtr
-        self.isSuppressing = suppressing
-        self.isBlockingHitTest = blockingHitTest
-        os_unfair_lock_unlock(&lock)
+    func setActive(bound: UnsafeRawPointer?, aligned: UnsafeRawPointer?, suppressing: Bool) {
+        os_unfair_lock_lock(lock)
+        boundPtr = bound
+        alignedPtr = aligned
+        isSuppressing = suppressing
+        os_unfair_lock_unlock(lock)
     }
 
     func seedRequested(alpha: CGFloat, hidden: Bool, interaction: Bool) {
-        os_unfair_lock_lock(&lock)
-        self.lastRequestedAlpha = alpha
-        self.lastRequestedHidden = hidden
-        self.lastRequestedInteraction = interaction
-        os_unfair_lock_unlock(&lock)
+        os_unfair_lock_lock(lock)
+        lastRequestedAlpha = alpha
+        lastRequestedHidden = hidden
+        lastRequestedInteraction = interaction
+        os_unfair_lock_unlock(lock)
     }
 
     func snapshotRequested() -> (alpha: CGFloat, hidden: Bool, interaction: Bool) {
-        os_unfair_lock_lock(&lock)
-        defer { os_unfair_lock_unlock(&lock) }
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
         return (lastRequestedAlpha, lastRequestedHidden, lastRequestedInteraction)
     }
 
     func enterBypass() {
-        os_unfair_lock_lock(&lock)
+        os_unfair_lock_lock(lock)
         bypassDepth += 1
-        os_unfair_lock_unlock(&lock)
+        os_unfair_lock_unlock(lock)
     }
 
     func leaveBypass() {
-        os_unfair_lock_lock(&lock)
+        os_unfair_lock_lock(lock)
         bypassDepth = max(0, bypassDepth - 1)
-        os_unfair_lock_unlock(&lock)
+        os_unfair_lock_unlock(lock)
     }
 
-    private func lookupOrigIMP(for objPtr: UnsafeRawPointer) -> LKClassOrigIMPs? {
+    /// Must be called with the lock held.
+    private func lookupOrigIMPLocked(for objPtr: UnsafeRawPointer) -> LKClassOrigIMPs? {
         var clsPtr = lk_rawObjectGetClass(objPtr)
         while let current = clsPtr {
-            let key = UInt(bitPattern: current)
-            if let hit = origIMPs[key] {
+            if let hit = origIMPs[UInt(bitPattern: current)] {
                 return hit
             }
             clsPtr = lk_rawClassGetSuperclass(current)
@@ -133,48 +154,52 @@ private final class LKShieldRawState: @unchecked Sendable {
     }
 
     func handleSetAlpha(_ objPtr: UnsafeRawPointer, _ sel: Selector, _ requested: CGFloat) {
-        os_unfair_lock_lock(&lock)
-        let orig = lookupOrigIMP(for: objPtr)?.setAlpha
-        var valueToPass = requested
-        if isSuppressing && bypassDepth == 0 && objPtr == barPtr {
-            if requested > 0.02 {
+        os_unfair_lock_lock(lock)
+        let orig = lookupOrigIMPLocked(for: objPtr)?.setAlpha
+        var value = requested
+        if isSuppressing && bypassDepth == 0 {
+            if objPtr == boundPtr && requested > 0.02 {
                 lastRequestedAlpha = requested
             }
-            valueToPass = isBlockingHitTest ? 0.0 : LKTabBarAlignmentMath.invisibleTouchAliveAlpha
+            value = (objPtr == alignedPtr) ? LKShieldTarget.alignedTouch.alpha : LKShieldTarget.locked.alpha
         }
-        os_unfair_lock_unlock(&lock)
-        orig?(objPtr, sel, valueToPass)
+        os_unfair_lock_unlock(lock)
+        orig?(objPtr, sel, value)
     }
 
     func handleSetHidden(_ objPtr: UnsafeRawPointer, _ sel: Selector, _ requested: Bool) {
-        os_unfair_lock_lock(&lock)
-        let orig = lookupOrigIMP(for: objPtr)?.setHidden
-        var valueToPass = requested
-        if isSuppressing && bypassDepth == 0 && objPtr == barPtr {
-            lastRequestedHidden = requested
-            valueToPass = isBlockingHitTest
+        os_unfair_lock_lock(lock)
+        let orig = lookupOrigIMPLocked(for: objPtr)?.setHidden
+        var value = requested
+        if isSuppressing && bypassDepth == 0 {
+            if objPtr == boundPtr {
+                lastRequestedHidden = requested
+            }
+            value = (objPtr == alignedPtr) ? LKShieldTarget.alignedTouch.hidden : LKShieldTarget.locked.hidden
         }
-        os_unfair_lock_unlock(&lock)
-        orig?(objPtr, sel, valueToPass)
+        os_unfair_lock_unlock(lock)
+        orig?(objPtr, sel, value)
     }
 
     func handleSetUserInteractionEnabled(_ objPtr: UnsafeRawPointer, _ sel: Selector, _ requested: Bool) {
-        os_unfair_lock_lock(&lock)
-        let orig = lookupOrigIMP(for: objPtr)?.setUserInteractionEnabled
-        var valueToPass = requested
-        if isSuppressing && bypassDepth == 0 && objPtr == barPtr {
-            lastRequestedInteraction = requested
-            valueToPass = !isBlockingHitTest
+        os_unfair_lock_lock(lock)
+        let orig = lookupOrigIMPLocked(for: objPtr)?.setUserInteractionEnabled
+        var value = requested
+        if isSuppressing && bypassDepth == 0 {
+            if objPtr == boundPtr {
+                lastRequestedInteraction = requested
+            }
+            value = (objPtr == alignedPtr) ? LKShieldTarget.alignedTouch.interaction : LKShieldTarget.locked.interaction
         }
-        os_unfair_lock_unlock(&lock)
-        orig?(objPtr, sel, valueToPass)
+        os_unfair_lock_unlock(lock)
+        orig?(objPtr, sel, value)
     }
 
     func handleHitTest(_ objPtr: UnsafeRawPointer, _ sel: Selector, _ point: CGPoint, _ eventPtr: UnsafeRawPointer?) -> UnsafeRawPointer? {
-        os_unfair_lock_lock(&lock)
-        let block = isSuppressing && isBlockingHitTest && bypassDepth == 0 && objPtr == barPtr
-        let orig = lookupOrigIMP(for: objPtr)?.hitTest
-        os_unfair_lock_unlock(&lock)
+        os_unfair_lock_lock(lock)
+        let block = isSuppressing && bypassDepth == 0 && objPtr != alignedPtr
+        let orig = lookupOrigIMPLocked(for: objPtr)?.hitTest
+        os_unfair_lock_unlock(lock)
         if block {
             return nil
         }
@@ -198,9 +223,10 @@ private let lkShieldHitTestC: LKHitTestIMP = { objPtr, sel, point, eventPtr in
     LKShieldRawState.shared.handleHitTest(objPtr, sel, point, eventPtr)
 }
 
-/// Targeted, single-class Objective-C runtime shield that permanently suppresses the dynamically
-/// bound host tab bar view (and optionally its center `+` publish control) while LuminaKit's
-/// Liquid Glass dock is active. Zero private Apple APIs, zero global `UIView` mutation, zero ARC hooks.
+/// Targeted, single-class Objective-C runtime shield that permanently suppresses the host tab bar view
+/// (class-level, so recreated bar instances stay locked too) and its center `+` publish control while
+/// LuminaKit's Liquid Glass dock is active. Zero private Apple APIs, zero global `UIView` mutation, zero ARC hooks.
+/// Defense in depth: C-IMP setter hooks + synchronous layer KVO + a 0.25s guard tick (see lifecycle observer).
 @MainActor
 public final class LKHostTabBarSuppressor {
     public static let shared = LKHostTabBarSuppressor()
@@ -218,7 +244,15 @@ public final class LKHostTabBarSuppressor {
     private var savedCenterHidden: Bool = false
     private var savedCenterInteraction: Bool = true
 
+    private var barObservers: [NSKeyValueObservation] = []
+    private var centerObservers: [NSKeyValueObservation] = []
+    private var isEnforcing = false
+
     private init() {}
+
+    private static func pointer(of view: UIView) -> UnsafeRawPointer {
+        UnsafeRawPointer(Unmanaged.passUnretained(view).toOpaque())
+    }
 
     public func suppress(_ bar: UIView, blockHitTest: Bool) {
         if suppressedBar === bar && isInAlignedTouchWindow && blockHitTest {
@@ -237,29 +271,30 @@ public final class LKHostTabBarSuppressor {
                 hidden: bar.isHidden,
                 interaction: bar.isUserInteractionEnabled
             )
+            observeBarLayer(bar)
         }
 
-        installShieldIfNeeded(on: type(of: bar))
+        installShieldIfNeeded(on: bar)
         isSuppressing = true
         isBlockingHitTest = blockHitTest
-        let barPtr = UnsafeRawPointer(Unmanaged.passUnretained(bar).toOpaque())
-        LKShieldRawState.shared.setActive(barPtr: barPtr, suppressing: true, blockingHitTest: blockHitTest)
-
-        let targetAlpha: CGFloat = blockHitTest ? 0.0 : LKTabBarAlignmentMath.invisibleTouchAliveAlpha
-        let targetHidden: Bool = blockHitTest
-        let targetInteraction: Bool = !blockHitTest
-
-        withProgrammaticBypass {
-            bar.alpha = targetAlpha
-            bar.isHidden = targetHidden
-            bar.isUserInteractionEnabled = targetInteraction
-        }
+        let aligned: UnsafeRawPointer? = blockHitTest ? nil : Self.pointer(of: bar)
+        LKShieldRawState.shared.setActive(bound: Self.pointer(of: bar), aligned: aligned, suppressing: true)
+        applyTarget(to: bar, target: LKShieldTarget.resolve(isAlignedInstance: !blockHitTest))
         keepCenterControlDisabled()
     }
 
+    private func applyTarget(to bar: UIView, target: LKShieldTarget) {
+        withProgrammaticBypass {
+            bar.alpha = target.alpha
+            bar.isHidden = target.hidden
+            bar.isUserInteractionEnabled = target.interaction
+        }
+    }
+
+    // MARK: - Center `+` control
+
     /// Registers a center publish/camera `UIControl` (such as Douyin's `+` button sitting between
-    /// `朋友` and `消息`) so it stays permanently hidden and unclickable EVEN during brief aligned-touch
-    /// windows for the 4 core tabs.
+    /// `朋友` and `消息`) so it stays permanently hidden and unclickable EVEN during brief aligned-touch windows.
     public func registerCenterControlToSuppress(_ control: UIControl?) {
         if suppressedCenterControl === control {
             keepCenterControlDisabled()
@@ -271,23 +306,75 @@ public final class LKHostTabBarSuppressor {
         savedCenterAlpha = control.alpha > 0.02 ? control.alpha : 1.0
         savedCenterHidden = control.isHidden
         savedCenterInteraction = control.isUserInteractionEnabled
+        observeCenterControl(control)
         keepCenterControlDisabled()
     }
 
     private func keepCenterControlDisabled() {
         guard isSuppressing, let control = suppressedCenterControl else { return }
+        guard control.alpha != 0.0 || !control.isHidden || control.isUserInteractionEnabled else { return }
+        isEnforcing = true
         control.alpha = 0.0
         control.isHidden = true
         control.isUserInteractionEnabled = false
+        isEnforcing = false
     }
 
     private func restoreCenterControl() {
+        centerObservers.removeAll()
         guard let control = suppressedCenterControl else { return }
         control.alpha = savedCenterAlpha
         control.isHidden = savedCenterHidden
         control.isUserInteractionEnabled = savedCenterInteraction
         suppressedCenterControl = nil
     }
+
+    // MARK: - Synchronous KVO safety net (fires inside the host's own setter, before the next commit)
+
+    private func observeBarLayer(_ bar: UIView) {
+        barObservers.removeAll()
+        let handler: @Sendable () -> Void = {
+            guard Thread.isMainThread else { return }
+            MainActor.assumeIsolated {
+                LKHostTabBarSuppressor.shared.enforceFromObserver()
+            }
+        }
+        barObservers = [
+            bar.layer.observe(\.opacity, options: [.new]) { _, _ in handler() },
+            bar.layer.observe(\.isHidden, options: [.new]) { _, _ in handler() },
+        ]
+    }
+
+    private func observeCenterControl(_ control: UIControl) {
+        centerObservers.removeAll()
+        let handler: @Sendable () -> Void = {
+            guard Thread.isMainThread else { return }
+            MainActor.assumeIsolated {
+                LKHostTabBarSuppressor.shared.enforceCenterFromObserver()
+            }
+        }
+        centerObservers = [
+            control.layer.observe(\.opacity, options: [.new]) { _, _ in handler() },
+            control.layer.observe(\.isHidden, options: [.new]) { _, _ in handler() },
+            control.observe(\.isUserInteractionEnabled, options: [.new]) { _, _ in handler() },
+        ]
+    }
+
+    private func enforceFromObserver() {
+        guard isSuppressing, !isEnforcing, let bar = suppressedBar else { return }
+        let target = LKShieldTarget.resolve(isAlignedInstance: isInAlignedTouchWindow)
+        guard bar.alpha != target.alpha || bar.isHidden != target.hidden else { return }
+        isEnforcing = true
+        applyTarget(to: bar, target: target)
+        isEnforcing = false
+    }
+
+    private func enforceCenterFromObserver() {
+        guard !isEnforcing else { return }
+        keepCenterControlDisabled()
+    }
+
+    // MARK: - Aligned-touch window
 
     /// Briefly unlocks the bound host bar at `alpha = 0.012` solely for a single coordinate-aligned
     /// hardware tap on one of our 4 capsule slots, keeping the center `+` button permanently disabled.
@@ -304,15 +391,9 @@ public final class LKHostTabBarSuppressor {
         isInAlignedTouchWindow = true
         isBlockingHitTest = false
 
-        let barPtr = UnsafeRawPointer(Unmanaged.passUnretained(bar).toOpaque())
-        LKShieldRawState.shared.setActive(barPtr: barPtr, suppressing: true, blockingHitTest: false)
-
+        LKShieldRawState.shared.setActive(bound: Self.pointer(of: bar), aligned: Self.pointer(of: bar), suppressing: true)
         keepCenterControlDisabled()
-        withProgrammaticBypass {
-            bar.alpha = LKTabBarAlignmentMath.invisibleTouchAliveAlpha
-            bar.isHidden = false
-            bar.isUserInteractionEnabled = true
-        }
+        applyTarget(to: bar, target: .alignedTouch)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
             guard let self, self.alignedWindowGeneration == gen else { return }
@@ -325,18 +406,15 @@ public final class LKHostTabBarSuppressor {
         alignedWindowGeneration += 1
         isInAlignedTouchWindow = false
         guard isSuppressing, let bar = suppressedBar else {
-            LKShieldRawState.shared.setActive(barPtr: nil, suppressing: false, blockingHitTest: false)
+            LKShieldRawState.shared.setActive(bound: nil, aligned: nil, suppressing: false)
             return
         }
         isBlockingHitTest = true
-        let barPtr = UnsafeRawPointer(Unmanaged.passUnretained(bar).toOpaque())
-        LKShieldRawState.shared.setActive(barPtr: barPtr, suppressing: true, blockingHitTest: true)
+        LKShieldRawState.shared.setActive(bound: Self.pointer(of: bar), aligned: nil, suppressing: true)
         withProgrammaticBypass {
-            bar.alpha = 0.0
-            bar.isHidden = true
-            bar.isUserInteractionEnabled = false
             bar.transform = savedTransform
         }
+        applyTarget(to: bar, target: .locked)
         keepCenterControlDisabled()
     }
 
@@ -344,8 +422,8 @@ public final class LKHostTabBarSuppressor {
         alignedWindowGeneration += 1
         isInAlignedTouchWindow = false
         let req = LKShieldRawState.shared.snapshotRequested()
-        LKShieldRawState.shared.setActive(barPtr: nil, suppressing: false, blockingHitTest: false)
-
+        LKShieldRawState.shared.setActive(bound: nil, aligned: nil, suppressing: false)
+        barObservers.removeAll()
         restoreCenterControl()
 
         guard let bar = suppressedBar else {
@@ -354,8 +432,6 @@ public final class LKHostTabBarSuppressor {
             return
         }
         let restoreAlpha = req.alpha > 0.02 ? req.alpha : 1.0
-        let restoreHidden = req.hidden
-        let restoreInteraction = req.interaction
         let restoreTransform = savedTransform
 
         isSuppressing = false
@@ -364,8 +440,8 @@ public final class LKHostTabBarSuppressor {
 
         withProgrammaticBypass {
             bar.alpha = restoreAlpha
-            bar.isHidden = restoreHidden
-            bar.isUserInteractionEnabled = restoreInteraction
+            bar.isHidden = req.hidden
+            bar.isUserInteractionEnabled = req.interaction
             bar.transform = restoreTransform
         }
     }
@@ -376,32 +452,37 @@ public final class LKHostTabBarSuppressor {
         return body()
     }
 
-    /// Re-enforces suppression directly if the host mutated its layer or replaced state externally.
-    public func reinforceIfNeeded() {
-        guard isSuppressing, !isInAlignedTouchWindow else { return }
-        guard let bar = suppressedBar else {
-            // Host bar was deallocated; clear raw pointer immediately to avoid stale address reuse.
-            isSuppressing = false
-            isBlockingHitTest = false
-            LKShieldRawState.shared.setActive(barPtr: nil, suppressing: false, blockingHitTest: false)
-            return
+    /// Re-enforces suppression if the host mutated state through a path the setter hooks cannot see.
+    /// Returns `true` when the bound bar is gone/detached and a fresh hierarchy scan is needed.
+    @discardableResult
+    public func reinforceIfNeeded() -> Bool {
+        guard isSuppressing else { return false }
+        guard let bar = suppressedBar, bar.window != nil else {
+            return true
         }
         keepCenterControlDisabled()
-        let targetAlpha: CGFloat = isBlockingHitTest ? 0.0 : LKTabBarAlignmentMath.invisibleTouchAliveAlpha
-        let targetHidden: Bool = isBlockingHitTest
-        let targetInteraction: Bool = !isBlockingHitTest
-        if bar.alpha != targetAlpha || bar.isHidden != targetHidden || bar.isUserInteractionEnabled != targetInteraction {
-            withProgrammaticBypass {
-                bar.alpha = targetAlpha
-                bar.isHidden = targetHidden
-                bar.isUserInteractionEnabled = targetInteraction
-            }
+        if isInAlignedTouchWindow { return false }
+        let target = LKShieldTarget.locked
+        if bar.alpha != target.alpha || bar.isHidden != target.hidden || bar.isUserInteractionEnabled != target.interaction {
+            applyTarget(to: bar, target: target)
         }
+        return false
     }
 
     // MARK: - Single-Class Pure C-IMP Installation
 
-    private func installShieldIfNeeded(on barClass: AnyClass) {
+    /// KVO subclasses (`NSKVONotifying_*`) are dynamic and may vanish; always hook the real host class.
+    private static func realClass(of bar: UIView) -> AnyClass {
+        var cls: AnyClass = type(of: bar)
+        while String(cString: class_getName(cls)).hasPrefix("NSKVONotifying_"),
+              let sup = class_getSuperclass(cls) {
+            cls = sup
+        }
+        return cls
+    }
+
+    private func installShieldIfNeeded(on bar: UIView) {
+        let barClass = Self.realClass(of: bar)
         let key = UInt(bitPattern: ObjectIdentifier(barClass))
         guard barClass !== UIView.self, !LKShieldRawState.shared.hasInstalled(classKey: key) else {
             return

@@ -113,14 +113,15 @@ public final class LKHostCoordinator {
                 self?.lifecycle.performInspection()
             }
         }
-        dockView.resolveDirectSearchTouchTarget = { [weak self] in
-            guard let self else { return nil }
-            return self.lifecycle.tabBarAdapter.directSearchTouchTargetIfNeeded(in: self.lifecycle.activeKeyWindow())
-        }
+        dockView.resolveDirectSearchTouchTarget = { nil }
         dockView.onTapSearch = { [weak self] in
             guard let self else { return }
             let src = self.lifecycle.tabBarAdapter.lastActionDiagnostic
-            _ = self.lifecycle.tabBarAdapter.triggerHostSearch(in: self.lifecycle.activeKeyWindow())
+            let preferRightmost = (self.lifecycle.router.currentScope == .homeFeed)
+            _ = self.lifecycle.tabBarAdapter.triggerHostSearch(
+                in: self.lifecycle.activeKeyWindow(),
+                preferRightmost: preferRightmost
+            )
             if src.hasPrefix("native:") {
                 self.lifecycle.recordActionDiagnostic("\(src) -> \(self.lifecycle.tabBarAdapter.lastActionDiagnostic)")
             } else {

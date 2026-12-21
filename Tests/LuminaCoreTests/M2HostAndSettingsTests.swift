@@ -390,6 +390,17 @@ final class M2HostAndSettingsTests: XCTestCase {
         }
     }
 
+    func testShieldTargetLocksEveryInstanceExceptAlignedOne() {
+        XCTAssertEqual(LKShieldTarget.resolve(isAlignedInstance: false), .locked)
+        XCTAssertEqual(LKShieldTarget.locked.alpha, 0.0)
+        XCTAssertTrue(LKShieldTarget.locked.hidden)
+        XCTAssertFalse(LKShieldTarget.locked.interaction)
+        let aligned = LKShieldTarget.resolve(isAlignedInstance: true)
+        XCTAssertTrue(LKTabBarAlignmentMath.isAlphaTouchEligible(aligned.alpha))
+        XCTAssertFalse(aligned.hidden)
+        XCTAssertTrue(aligned.interaction)
+    }
+
     func testCenterPublishControlFilterIsolatesPlusButtonOnly() {
         // Douyin 5-slot geometry from diagnostic: friends=117, center `+`=196, messages=275
         XCTAssertTrue(
