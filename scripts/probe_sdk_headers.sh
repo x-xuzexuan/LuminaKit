@@ -32,6 +32,13 @@ log "=== UIKit Liquid Glass Header Probe ==="
 UIKIT_HEADERS="$SDK_PATH/System/Library/Frameworks/UIKit.framework/Headers"
 if [ -d "$UIKIT_HEADERS" ]; then
   grep -rnE "UIGlassEffect|UIGlassContainerEffect|glassButtonConfiguration|prominentGlassButtonConfiguration|clearGlassButtonConfiguration|UICornerConfiguration|isInteractive" "$UIKIT_HEADERS" | head -n 120 | tee -a "$REPORT" || true
+  for HDR in UIGlassEffect.h UICornerConfiguration.h; do
+    if [ -f "$UIKIT_HEADERS/$HDR" ]; then
+      log ""
+      log "--- Full Header: $HDR ---"
+      cat "$UIKIT_HEADERS/$HDR" | tee -a "$REPORT"
+    fi
+  done
 else
   log "WARNING: UIKit headers not found at $UIKIT_HEADERS"
 fi
