@@ -80,6 +80,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
     public var activeScope: SceneScope
     public var topViewControllerClass: String
     public var tabBarAdapterSummary: String
+    public var tabBindingDetails: String
     public var detectedTabLabels: [String]
     public var selectedTab: LKHostTabKind?
     public var friendsUnreadCount: Int
@@ -90,6 +91,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         activeScope: SceneScope = .other,
         topViewControllerClass: String = "Unknown",
         tabBarAdapterSummary: String = "未检测到宿主底栏（安全透传）",
+        tabBindingDetails: String = "无",
         detectedTabLabels: [String] = [],
         selectedTab: LKHostTabKind? = nil,
         friendsUnreadCount: Int = 0,
@@ -99,6 +101,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         self.activeScope = activeScope
         self.topViewControllerClass = topViewControllerClass
         self.tabBarAdapterSummary = tabBarAdapterSummary
+        self.tabBindingDetails = tabBindingDetails
         self.detectedTabLabels = detectedTabLabels
         self.selectedTab = selectedTab
         self.friendsUnreadCount = max(0, friendsUnreadCount)
@@ -116,6 +119,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         顶层页面类: \(topViewControllerClass)
         底栏适配: \(tabBarAdapterSummary)
         识别标签: \(tabsDesc)（当前: \(activeTabDesc)）
+        绑定细节: \(tabBindingDetails)
         动态未读数: 朋友=\(friendsUnreadCount), 消息=\(messagesUnreadCount)
         零音频约束: \(LuminaVersion.zeroAudioEnforced ? "已强制验证" : "异常")
         """

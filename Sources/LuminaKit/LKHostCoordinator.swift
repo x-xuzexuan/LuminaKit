@@ -83,8 +83,30 @@ public final class LKHostCoordinator {
         dockView.onSelectTab = { [weak self] kind in
             guard let self else { return }
             self.dockView.setScrollHidden(false, animated: true)
-            _ = self.lifecycle.tabBarAdapter.selectTab(kind)
-            self.lifecycle.scheduleInspection()
+            let switched = self.lifecycle.tabBarAdapter.selectTab(kind)
+            if switched {
+                self.lifecycle.scheduleInspection()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                    self?.lifecycle.performInspection()
+                }
+            }
+        }
+        dockView.resolveDirectTabTouchTarget = { [weak self] kind in
+            self?.lifecycle.tabBarAdapter.directTabTouchTargetIfNeeded(for: kind)
+        }
+        dockView.onDirectTabTouchForwarded = { [weak self] _ in
+            guard let self else { return }
+            self.dockView.setScrollHidden(false, animated: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak self] in
+                self?.lifecycle.performInspection()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+                self?.lifecycle.performInspection()
+            }
+        }
+        dockView.resolveDirectSearchTouchTarget = { [weak self] in
+            guard let self else { return nil }
+            return self.lifecycle.tabBarAdapter.directSearchTouchTargetIfNeeded(in: self.lifecycle.activeKeyWindow())
         }
         dockView.onTapSearch = { [weak self] in
             guard let self else { return }
@@ -146,7 +168,11 @@ public final class LKHostCoordinator {
             }
         }
 
-        let isSettingsPresented = (presentedSettingsVC != nil && presentedSettingsVC?.presentingViewController != nil)
+        let isSettingsPresented = (
+            presentedSettingsVC != nil
+                && presentedSettingsVC?.presentingViewController != nil
+                && presentedSettingsVC?.isBeingDismissed == false
+        )
 
         // Instant zero-restart rollback when masterEnabled == false:
         // restore host tab bar & all cleared backgrounds, keeping only the compact `功能` pill to re-enable.
@@ -175,6 +201,7 @@ public final class LKHostCoordinator {
         )
 
         guard let window, !isSettingsPresented else {
+            lifecycle.tabBarAdapter.restoreHostTabBarIfNeeded()
             dockView.setDockBarVisible(false)
             dockView.setSettingsPillVisible(false)
             return
@@ -286,18 +313,31 @@ public final class LKHostCoordinator {
         )
         settingsVC.onRequestClose = { [weak self, weak settingsVC] in
             settingsVC?.dismiss(animated: true) {
-                self?.presentedSettingsVC = nil
-                self?.reconcileAll()
+                self?.handleSettingsDismissed()
             }
+        }
+        settingsVC.onDidDismiss = { [weak self] in
+            self?.handleSettingsDismissed()
         }
         if let sheet = settingsVC.sheetPresentationController {
             sheet.detents = [.large()]
             sheet.prefersGrabberVisible = true
+            sheet.delegate = settingsVC
         }
         presentedSettingsVC = settingsVC
         dockView.setDockBarVisible(false)
         dockView.setSettingsPillVisible(false)
         presenter.present(settingsVC, animated: true)
+    }
+
+    private func handleSettingsDismissed() {
+        presentedSettingsVC = nil
+        lifecycle.performInspection()
+        reconcileAll()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+            self?.lifecycle.performInspection()
+            self?.reconcileAll()
+        }
     }
 
     private func topmostPresenter(from root: UIViewController?) -> UIViewController? {

@@ -113,6 +113,7 @@ public final class LKHostLifecycleObserver {
             activeScope: scope,
             topViewControllerClass: topClassName,
             tabBarAdapterSummary: tabSnapshot.mode.summaryText,
+            tabBindingDetails: tabSnapshot.bindingDetails,
             detectedTabLabels: tabSnapshot.detectedLabels,
             selectedTab: tabSnapshot.selectedTab,
             friendsUnreadCount: tabSnapshot.friendsUnreadCount,

@@ -220,6 +220,7 @@ final class M2HostAndSettingsTests: XCTestCase {
             activeScope: .profileSelf,
             topViewControllerClass: "SampleProfileVC",
             tabBarAdapterSummary: "标准 UITabBarController 已绑定",
+            tabBindingDetails: "首页:UIControl(ev=64), 朋友:TouchRedirect(UIView,tapGR=1)",
             detectedTabLabels: ["首页", "朋友", "消息", "我"],
             selectedTab: .profile,
             friendsUnreadCount: 2,
@@ -227,8 +228,9 @@ final class M2HostAndSettingsTests: XCTestCase {
             isHostHookInstalled: true
         )
         let report = diag.formattedReport()
-        XCTAssertTrue(report.contains("0.2.0-m2"))
+        XCTAssertTrue(report.contains(LuminaVersion.semanticVersion))
         XCTAssertTrue(report.contains("profileSelf"))
+        XCTAssertTrue(report.contains("TouchRedirect(UIView,tapGR=1)"))
         XCTAssertTrue(report.contains("朋友=2, 消息=15"))
         XCTAssertTrue(report.contains("已强制验证"))
     }

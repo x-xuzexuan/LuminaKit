@@ -5,18 +5,25 @@ import LKGlassKit
 import HostBridge
 
 /// Production iOS 27 Liquid Glass floating bottom dock matching our locked visual spec (Images 1–3):
-/// - Floating large Liquid Glass capsule (`首页 / 朋友 / 消息 / 我`) with spring-gliding selection highlight
-///   and dynamic solid-red unread badges (`#FF3B30`, never glass)
+/// - Floating large Liquid Glass capsule (`首页 / 朋友 / 消息 / 我`) with luminous frosted spring-gliding
+///   highlight and dynamic solid-red unread badges (`#FF3B30`, never glass)
 /// - Independent standalone circular Liquid Glass Search button merged via `UIGlassContainerEffect`
-/// - Floating `功能` Liquid Glass capsule positioned above bottom-right to open unified Settings
-/// - Strictly passthrough outside interactive pills (zero blocked touches on host app)
-/// - Smooth interruptible scroll show/hide & persistent zero-flash `.clear` glass substrate
+/// - Vertically draggable floating `功能` Liquid Glass capsule positioned above bottom-right
+/// - Strictly passthrough outside interactive pills; supports BOTH programmatic forwarding AND direct
+///   native `UITouch` redirection (`resolveDirectTabTouchTarget` / `resolveDirectSearchTouchTarget`) for
+///   gesture-driven host tab bars (100% public UIKit APIs, zero private Apple ivars)
 /// - Strictly zero audio.
 @MainActor
 public final class LKLiquidGlassDockView: UIView {
     public var onSelectTab: ((LKHostTabKind) -> Void)?
     public var onTapSearch: (() -> Void)?
     public var onTapSettings: (() -> Void)?
+
+    /// Optional direct native `UITouch` redirect hooks used when a host tab or search button is
+    /// backed by a `UITapGestureRecognizer` / custom responder instead of a `UIControl`.
+    public var resolveDirectTabTouchTarget: ((LKHostTabKind) -> UIView?)?
+    public var onDirectTabTouchForwarded: ((LKHostTabKind) -> Void)?
+    public var resolveDirectSearchTouchTarget: (() -> UIView?)?
 
     private let dockMergeContainer = LKGlassContainerView(spacing: 12)
     private let mainCapsuleSurface = LKGlassSurface(shape: .capsule, style: .clear)
@@ -47,6 +54,9 @@ public final class LKLiquidGlassDockView: UIView {
     private var bottomPolarity: TextPolarity = .lightInkOnDarkGlass
     private var selectionLeadingConstraint: NSLayoutConstraint?
     private var selectionWidthConstraint: NSLayoutConstraint?
+    private var settingsPillBottomConstraint: NSLayoutConstraint?
+    private var settingsPillBottomOffset: CGFloat = -72 // Cleared cleanly above Home bottom-right spinning disc
+    private var lastRedirectEventTimestamp: TimeInterval = -1
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -60,20 +70,58 @@ public final class LKLiquidGlassDockView: UIView {
         fatalError("init(coder:) is not supported")
     }
 
-    /// Passthrough hit-testing: touches outside the dock capsule, search circle, and `功能` pill
-    /// go straight through to Douyin underneath.
+    /// Passthrough hit-testing with optional direct native `UITouch` redirection for gesture-only host tabs.
+    /// Every pixel outside our dock capsule, search circle, and `功能` pill passes cleanly through to Douyin.
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01 else { return nil }
-        for subview in subviews.reversed() {
-            guard !subview.isHidden, subview.alpha > 0.01 else { continue }
-            let converted = convert(point, to: subview)
-            if let hit = subview.hitTest(converted, with: event) {
-                if hit === dockMergeContainer || hit === dockMergeContainer.contentView {
-                    continue
-                }
+
+        // 1. Floating `功能` settings pill always handles its own tap & vertical drag.
+        if !settingsPillButton.isHidden && settingsPillButton.alpha > 0.01 {
+            let pInPill = convert(point, to: settingsPillButton)
+            if settingsPillButton.bounds.contains(pInPill),
+               let hit = settingsPillButton.hitTest(pInPill, with: event) {
                 return hit
             }
         }
+
+        guard isDockBarVisible && !dockMergeContainer.isHidden && dockMergeContainer.alpha > 0.01 else {
+            return nil
+        }
+
+        // 2. Standalone circular glass Search button (with optional native gesture redirect).
+        let pInSearch = convert(point, to: searchCircleButton)
+        if searchCircleButton.bounds.contains(pInSearch) {
+            if let directSearch = resolveDirectSearchTouchTarget?() {
+                return directSearch
+            }
+            if let hit = searchCircleButton.hitTest(pInSearch, with: event) {
+                return hit
+            }
+        }
+
+        // 3. Main 4-tab Liquid Glass capsule (programmatic UIControl OR direct native UITouch redirect).
+        let pInCapsule = convert(point, to: mainCapsuleSurface)
+        if mainCapsuleSurface.bounds.contains(pInCapsule) {
+            for kind in LKHostTabKind.allCases {
+                let control = tabControls[kind.rawValue]
+                let pInTab = convert(point, to: control)
+                if control.bounds.contains(pInTab) {
+                    if let directHostView = resolveDirectTabTouchTarget?(kind) {
+                        let ts = event?.timestamp ?? CACurrentMediaTime()
+                        if abs(ts - lastRedirectEventTimestamp) > 0.05 {
+                            lastRedirectEventTimestamp = ts
+                            setSelectedTab(kind, animated: true)
+                            onDirectTabTouchForwarded?(kind)
+                        }
+                        return directHostView
+                    }
+                    return control
+                }
+            }
+            // Swallow stray taps inside the capsule rim so they don't accidentally hit hidden host slots.
+            return mainCapsuleSurface
+        }
+
         return nil
     }
 
@@ -126,7 +174,7 @@ public final class LKLiquidGlassDockView: UIView {
         isScrollHidden = hidden
         let targetTransform = hidden ? CGAffineTransform(translationX: 0, y: 108) : .identity
         let targetAlpha: CGFloat = hidden ? 0.0 : 1.0
-        let pillAlpha: CGFloat = hidden ? 0.35 : 1.0
+        let pillAlpha: CGFloat = hidden ? 0.42 : 1.0
 
         let apply = {
             self.dockMergeContainer.transform = targetTransform
@@ -152,11 +200,14 @@ public final class LKLiquidGlassDockView: UIView {
     private func setupHierarchy() {
         backgroundColor = .clear
 
-        // Floating `功能` pill above bottom-right dock (matches Image 1)
+        // Floating `功能` pill above bottom-right dock (vertically draggable so it never obstructs host UI)
         settingsPillButton.translatesAutoresizingMaskIntoConstraints = false
         settingsPillButton.onTap = { [weak self] in
             self?.onTapSettings?()
         }
+        let dragGesture = UIPanGestureRecognizer(target: self, action: #selector(handleSettingsPillPan(_:)))
+        dragGesture.cancelsTouchesInView = true
+        settingsPillButton.addGestureRecognizer(dragGesture)
         addSubview(settingsPillButton)
 
         // Merged bottom Liquid Glass row: [4-tab Capsule] + [60pt Search Circle]
@@ -171,6 +222,12 @@ public final class LKLiquidGlassDockView: UIView {
             self?.onTapSearch?()
         }
         dockMergeContainer.contentView.addSubview(searchCircleButton)
+
+        let pillBottom = settingsPillButton.bottomAnchor.constraint(
+            equalTo: dockMergeContainer.topAnchor,
+            constant: settingsPillBottomOffset
+        )
+        settingsPillBottomConstraint = pillBottom
 
         NSLayoutConstraint.activate([
             dockMergeContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
@@ -188,12 +245,12 @@ public final class LKLiquidGlassDockView: UIView {
             mainCapsuleSurface.topAnchor.constraint(equalTo: dockMergeContainer.contentView.topAnchor),
             mainCapsuleSurface.bottomAnchor.constraint(equalTo: dockMergeContainer.contentView.bottomAnchor),
 
-            settingsPillButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            settingsPillButton.bottomAnchor.constraint(equalTo: dockMergeContainer.topAnchor, constant: -12),
+            settingsPillButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            pillBottom,
             settingsPillButton.heightAnchor.constraint(equalToConstant: 36),
         ])
 
-        // Sliding active highlight plate inside the main capsule
+        // Luminous frosted sliding highlight plate inside the main capsule (never opaque white-on-white!)
         selectionPillView.translatesAutoresizingMaskIntoConstraints = false
         selectionPillView.isUserInteractionEnabled = false
         selectionPillView.layer.cornerRadius = 25
@@ -239,8 +296,8 @@ public final class LKLiquidGlassDockView: UIView {
             NSLayoutConstraint.activate([
                 icon.centerXAnchor.constraint(equalTo: control.centerXAnchor),
                 icon.centerYAnchor.constraint(equalTo: control.centerYAnchor),
-                icon.widthAnchor.constraint(equalToConstant: 24),
-                icon.heightAnchor.constraint(equalToConstant: 24),
+                icon.widthAnchor.constraint(equalToConstant: 25),
+                icon.heightAnchor.constraint(equalToConstant: 25),
             ])
 
             if kind == .friends {
@@ -265,6 +322,15 @@ public final class LKLiquidGlassDockView: UIView {
             tabIcons.append(icon)
             tabsStack.addArrangedSubview(control)
         }
+    }
+
+    @objc private func handleSettingsPillPan(_ recognizer: UIPanGestureRecognizer) {
+        let translation = recognizer.translation(in: self)
+        recognizer.setTranslation(.zero, in: self)
+        let maxUpward = -max(180, bounds.height * 0.55)
+        let nextOffset = min(max(settingsPillBottomOffset + translation.y, maxUpward), -12)
+        settingsPillBottomOffset = nextOffset
+        settingsPillBottomConstraint?.constant = nextOffset
     }
 
     private func registerObservers() {
@@ -293,30 +359,44 @@ public final class LKLiquidGlassDockView: UIView {
 
     private func updateTabVisuals(animated: Bool) {
         let isDarkInk = (bottomPolarity == .darkInkOnLightGlass)
+        // Translucent luminous glass highlight plate matching Images 1–3 (never causes white-on-white clip during glide).
         let activePlateColor = isDarkInk
-            ? UIColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 0.88)
-            : UIColor.white.withAlphaComponent(0.90)
-        let activeIconColor: UIColor = isDarkInk
-            ? .white
-            : UIColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 1.0)
-        let inactiveIconColor: UIColor = isDarkInk
-            ? UIColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 0.82)
-            : UIColor.white.withAlphaComponent(0.88)
+            ? UIColor.black.withAlphaComponent(0.14)
+            : UIColor.white.withAlphaComponent(0.24)
+        let primaryInk: UIColor = isDarkInk
+            ? UIColor(red: 0.07, green: 0.08, blue: 0.10, alpha: 1.0)
+            : .white
+        let secondaryInk: UIColor = isDarkInk
+            ? UIColor(red: 0.07, green: 0.08, blue: 0.10, alpha: 0.72)
+            : UIColor.white.withAlphaComponent(0.84)
 
         selectionPillView.backgroundColor = activePlateColor
 
-        let symConfig = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
+        let symConfig = UIImage.SymbolConfiguration(pointSize: 21, weight: .semibold)
         for kind in LKHostTabKind.allCases {
             let idx = kind.rawValue
             guard tabIcons.indices.contains(idx) else { continue }
             let isSelected = (kind == selectedTab)
-            let symbolName = isSelected ? kind.activeSymbolName : kind.inactiveSymbolName
+            let symbolName = isSelected ? activeBadgeSymbol(for: kind) : kind.inactiveSymbolName
             tabIcons[idx].image = UIImage(systemName: symbolName, withConfiguration: symConfig)
-            tabIcons[idx].tintColor = isSelected ? activeIconColor : inactiveIconColor
+            tabIcons[idx].tintColor = isSelected ? primaryInk : secondaryInk
             tabControls[idx].accessibilityTraits = isSelected ? [.button, .selected] : .button
         }
 
+        // Sync standalone Search circle & `功能` pill foreground ink so they never go dark-on-dark over video!
+        searchCircleButton.updateAppearance(foregroundTint: primaryInk, updateTint: true)
+        settingsPillButton.updateContent(foregroundTint: primaryInk, updateTint: true)
+
         positionSelectionPill(animated: animated)
+    }
+
+    private func activeBadgeSymbol(for kind: LKHostTabKind) -> String {
+        switch kind {
+        case .home: return "house.circle.fill"
+        case .friends: return "person.2.circle.fill"
+        case .messages: return "ellipsis.message.fill"
+        case .profile: return "person.circle.fill"
+        }
     }
 
     private func positionSelectionPill(animated: Bool) {
