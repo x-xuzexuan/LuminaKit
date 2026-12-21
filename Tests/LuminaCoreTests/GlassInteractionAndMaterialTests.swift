@@ -1,0 +1,169 @@
+import XCTest
+@testable import LuminaCore
+@testable import LKGlassKit
+
+final class GlassInteractionAndMaterialTests: XCTestCase {
+
+    // MARK: - Review Focus #4: Strict Unified Light/Dark Chat Bubble Polarity
+
+    func testLightModeBothSidesUseNearBlackInkAndPassWCAGOnBrightWallpaper() {
+        let brightYellowBackdrop = RGBColor(r: 0.96, g: 0.89, b: 0.42)
+        let incoming = LKChatMaterialTokens.bubbleStyle(
+            appearance: .light,
+            direction: .incoming,
+            backdropLuminance: brightYellowBackdrop.relativeLuminance,
+            reduceTransparency: false
+        )
+        let outgoing = LKChatMaterialTokens.bubbleStyle(
+            appearance: .light,
+            direction: .outgoing,
+            backdropLuminance: brightYellowBackdrop.relativeLuminance,
+            reduceTransparency: false
+        )
+
+        // Both sides MUST use #111315 (never white text on milky white glass!).
+        XCTAssertEqual(incoming.textColor.hexRGB, 0x111315)
+        XCTAssertEqual(outgoing.textColor.hexRGB, 0x111315)
+
+        // Both bubbles must achieve WCAG body contrast >= 4.5:1 even over bright yellow wallpaper.
+        let incomingEffectiveBg = incoming.glassTintColor.composited(over: brightYellowBackdrop)
+        let outgoingEffectiveBg = outgoing.glassTintColor.composited(over: brightYellowBackdrop)
+        XCTAssertTrue(WCAGContrastChecker.meetsBodyStandard(foreground: incoming.textColor.rgbColor, background: incomingEffectiveBg))
+        XCTAssertTrue(WCAGContrastChecker.meetsBodyStandard(foreground: outgoing.textColor.rgbColor, background: outgoingEffectiveBg))
+    }
+
+    func testDarkModeBothSidesUseCrispWhiteInkAndPassWCAG() {
+        let darkBackdrop = RGBColor(r: 0.10, g: 0.12, b: 0.18)
+        let incoming = LKChatMaterialTokens.bubbleStyle(
+            appearance: .dark,
+            direction: .incoming,
+            backdropLuminance: darkBackdrop.relativeLuminance,
+            reduceTransparency: false
+        )
+        let outgoing = LKChatMaterialTokens.bubbleStyle(
+            appearance: .dark,
+            direction: .outgoing,
+            backdropLuminance: darkBackdrop.relativeLuminance,
+            reduceTransparency: false
+        )
+
+        // Both sides MUST use #F5F7FA on dark smoked glass.
+        XCTAssertEqual(incoming.textColor.hexRGB, 0xF5F7FA)
+        XCTAssertEqual(outgoing.textColor.hexRGB, 0xF5F7FA)
+
+        let incomingEffectiveBg = incoming.glassTintColor.composited(over: darkBackdrop)
+        let outgoingEffectiveBg = outgoing.glassTintColor.composited(over: darkBackdrop)
+        XCTAssertTrue(WCAGContrastChecker.meetsBodyStandard(foreground: incoming.textColor.rgbColor, background: incomingEffectiveBg))
+        XCTAssertTrue(WCAGContrastChecker.meetsBodyStandard(foreground: outgoing.textColor.rgbColor, background: outgoingEffectiveBg))
+    }
+
+    // MARK: - Review Focus #5: Tier 1 Native XOR Tier 2 Fallback & Reduce Transparency Rule
+
+    func testReduceTransparencyKeepsTier1WhenNativeIsHealthy() {
+        XCTAssertEqual(
+            LKGlassCapabilityProbe.resolveTier(
+                nativeAvailable: true,
+                samplingHealthy: true,
+                forceFallback: false,
+                reduceTransparency: true
+            ),
+            .nativeTier1
+        )
+    }
+
+    func testSamplingAnomalyOrForceFallbackSwitchesToTier2() {
+        XCTAssertEqual(
+            LKGlassCapabilityProbe.resolveTier(
+                nativeAvailable: true,
+                samplingHealthy: false,
+                forceFallback: false,
+                reduceTransparency: false
+            ),
+            .fallbackTier2
+        )
+        XCTAssertEqual(
+            LKGlassCapabilityProbe.resolveTier(
+                nativeAvailable: true,
+                samplingHealthy: true,
+                forceFallback: true,
+                reduceTransparency: false
+            ),
+            .fallbackTier2
+        )
+    }
+
+    func testPressStateMachineTier2SwellDragOutCancelAndSingleFireLock() {
+        let sm = LKGlassPressStateMachine(tier: .fallbackTier2)
+
+        // 1. TouchDown immediately swells outward without firing action.
+        let down1 = sm.handle(.touchDown)
+        XCTAssertEqual(down1.visualEffect, .swell)
+        XCTAssertFalse(down1.shouldFireAction)
+        XCTAssertTrue(down1.useTier2Animator)
+
+        // 2. DragExit rebounds cleanly and fires 0 actions.
+        let dragExit = sm.handle(.touchDragExit)
+        XCTAssertEqual(dragExit.visualEffect, .reboundCancel)
+        XCTAssertFalse(dragExit.shouldFireAction)
+
+        // 3. TouchUpOutside after dragExit fires 0 actions.
+        let upOutside = sm.handle(.touchUpOutside)
+        XCTAssertFalse(upOutside.shouldFireAction)
+        XCTAssertEqual(sm.phase, .idle)
+
+        // 4. TouchDown -> TouchCancel rebounds with 0 actions.
+        _ = sm.handle(.touchDown)
+        let cancel = sm.handle(.touchCancel)
+        XCTAssertEqual(cancel.visualEffect, .reboundCancel)
+        XCTAssertFalse(cancel.shouldFireAction)
+
+        // 5. Valid press: TouchDown -> TouchUpInside fires exactly 1 action; duplicate TouchUpInside fires 0.
+        let down2 = sm.handle(.touchDown)
+        let up2 = sm.handle(.touchUpInside)
+        XCTAssertEqual(up2.visualEffect, .reboundCommit)
+        XCTAssertTrue(up2.shouldFireAction)
+        XCTAssertEqual(up2.transactionID, down2.transactionID)
+
+        let strayDuplicate = sm.handle(.touchUpInside)
+        XCTAssertFalse(strayDuplicate.shouldFireAction)
+        XCTAssertEqual(strayDuplicate.visualEffect, .none)
+
+        // 6. Rapid 5x tap sequence fires exactly 5 actions (1 per press).
+        var firedCount = 0
+        for _ in 0..<5 {
+            _ = sm.handle(.touchDown)
+            if sm.handle(.touchUpInside).shouldFireAction {
+                firedCount += 1
+            }
+        }
+        XCTAssertEqual(firedCount, 5)
+    }
+
+    func testPressStateMachineTier1StrictlyBypassesTier2Animator() {
+        let sm = LKGlassPressStateMachine(tier: .nativeTier1)
+
+        let down = sm.handle(.touchDown)
+        XCTAssertFalse(down.useTier2Animator)
+        XCTAssertEqual(down.visualEffect, .none)
+        XCTAssertFalse(down.shouldFireAction)
+
+        let up = sm.handle(.touchUpInside)
+        XCTAssertFalse(up.useTier2Animator)
+        XCTAssertEqual(up.visualEffect, .none)
+        XCTAssertTrue(up.shouldFireAction)
+    }
+
+    func testStatusBarContrastResolver() {
+        let lightBright = LKStatusBarContrastResolver.resolve(appearance: .light, topLuminance: 0.85)
+        XCTAssertEqual(lightBright.polarity, .darkContent)
+        XCTAssertFalse(lightBright.needsTopProtectiveScrim)
+
+        let darkBright = LKStatusBarContrastResolver.resolve(appearance: .dark, topLuminance: 0.85)
+        XCTAssertEqual(darkBright.polarity, .lightContent)
+        XCTAssertTrue(darkBright.needsTopProtectiveScrim)
+
+        let darkNormal = LKStatusBarContrastResolver.resolve(appearance: .dark, topLuminance: 0.20)
+        XCTAssertEqual(darkNormal.polarity, .lightContent)
+        XCTAssertFalse(darkNormal.needsTopProtectiveScrim)
+    }
+}

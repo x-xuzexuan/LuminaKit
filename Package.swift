@@ -14,17 +14,26 @@ var packageTargets: [Target] = [
         path: "Sources/LuminaCore"
     ),
     .target(
+        name: "LKGlassKit",
+        dependencies: ["LuminaCore"],
+        path: "Sources/LKGlassKit"
+    ),
+    .target(
         name: "LuminaKit",
         dependencies: [
             "LuminaEntryObjC",
             "LuminaCore",
+            "LKGlassKit",
         ],
         path: "Sources/LuminaKit",
         swiftSettings: enableRecallVault ? [.define("ENABLE_RECALL_VAULT")] : []
     ),
     .testTarget(
         name: "LuminaCoreTests",
-        dependencies: ["LuminaCore"],
+        dependencies: [
+            "LuminaCore",
+            "LKGlassKit",
+        ],
         path: "Tests/LuminaCoreTests"
     ),
 ]
@@ -44,6 +53,10 @@ let package = Package(
         .library(
             name: "LuminaCore",
             targets: ["LuminaCore"]
+        ),
+        .library(
+            name: "LKGlassKit",
+            targets: ["LKGlassKit"]
         ),
     ],
     targets: packageTargets

@@ -18,6 +18,8 @@ targets:
     dependencies:
       - package: LuminaKit
         product: LuminaCore
+      - package: LuminaKit
+        product: LKGlassKit
     settings:
       base:
         INFOPLIST_FILE: Info.plist
