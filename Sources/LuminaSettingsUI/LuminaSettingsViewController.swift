@@ -527,31 +527,6 @@ public final class LuminaSettingsViewController: UIViewController, PHPickerViewC
         syncAllUIFromState()
     }
 
-    public override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        hasNotifiedDismiss = false
-        if presentationController?.delegate == nil {
-            presentationController?.delegate = self
-        }
-    }
-
-    public override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        if isBeingDismissed || presentingViewController == nil || navigationController?.isBeingDismissed == true {
-            notifyDismissIfNeeded()
-        }
-    }
-
-    public func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        notifyDismissIfNeeded()
-    }
-
-    private func notifyDismissIfNeeded() {
-        guard !hasNotifiedDismiss else { return }
-        hasNotifiedDismiss = true
-        onDidDismiss?()
-    }
-
     private func registerObservers() {
         NotificationCenter.default.addObserver(
             self,
@@ -568,31 +543,6 @@ public final class LuminaSettingsViewController: UIViewController, PHPickerViewC
 
     @objc private func handleWallpaperDidChange() {
         syncAllUIFromState()
-    }
-
-    public override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        hasNotifiedDismiss = false
-        if presentationController?.delegate == nil {
-            presentationController?.delegate = self
-        }
-    }
-
-    public override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        if isBeingDismissed || presentingViewController == nil || navigationController?.isBeingDismissed == true {
-            notifyDismissIfNeeded()
-        }
-    }
-
-    public func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        notifyDismissIfNeeded()
-    }
-
-    private func notifyDismissIfNeeded() {
-        guard !hasNotifiedDismiss else { return }
-        hasNotifiedDismiss = true
-        onDidDismiss?()
     }
 
     private func resolvedStyle(for mode: AppearanceMode) -> ResolvedInterfaceStyle {
