@@ -32,11 +32,25 @@ log "=== UIKit Liquid Glass Header Probe ==="
 UIKIT_HEADERS="$SDK_PATH/System/Library/Frameworks/UIKit.framework/Headers"
 if [ -d "$UIKIT_HEADERS" ]; then
   grep -rnE "UIGlassEffect|UIGlassContainerEffect|glassButtonConfiguration|prominentGlassButtonConfiguration|clearGlassButtonConfiguration|UICornerConfiguration|isInteractive" "$UIKIT_HEADERS" | head -n 120 | tee -a "$REPORT" || true
+  log ""
+  log "--- Matching UIKit Public Headers (Glass / Tab / Lens / Platter / Liquid / Segment / Slider) ---"
+  ls -1 "$UIKIT_HEADERS" | grep -iE "glass|tab|lens|platter|liquid|slider|segment" | tee -a "$REPORT" || true
+  log ""
+  log "--- iOS 26/27 Additions in TabBar / UISlider / UISegmentedControl Headers ---"
+  grep -rnE "API_AVAILABLE\(ios\((26|27)|UITabAccessory|tabBarMinimizeBehavior|UISearchTab|Glass|glass|Platter|Lens|Liquid|sliderStyle|trackConfiguration" \
+    "$UIKIT_HEADERS"/UITab*.h "$UIKIT_HEADERS"/UISearchTab*.h "$UIKIT_HEADERS"/UISlider.h "$UIKIT_HEADERS"/UISegmentedControl.h 2>/dev/null | head -n 200 | tee -a "$REPORT" || true
   for HDR in UIGlassEffect.h UICornerConfiguration.h; do
     if [ -f "$UIKIT_HEADERS/$HDR" ]; then
       log ""
       log "--- Full Header: $HDR ---"
       cat "$UIKIT_HEADERS/$HDR" | tee -a "$REPORT"
+    fi
+  done
+  for HDR in UITabBar.h UITabBarController.h UISearchTab.h; do
+    if [ -f "$UIKIT_HEADERS/$HDR" ]; then
+      log ""
+      log "--- Header Extract (26/27 & key APIs): $HDR ---"
+      grep -nE -C 1 "API_AVAILABLE\(ios\((26|27)|class|interface|property|selectedItem|items|delegate|tabs|tabBar|bottomAccessory|Minimize|Search|appearance|Glass|glass|scrollEdge|standardAppearance|translucent" "$UIKIT_HEADERS/$HDR" | head -n 120 | tee -a "$REPORT" || true
     fi
   done
 else
