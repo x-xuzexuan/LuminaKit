@@ -38,9 +38,11 @@ public final class LKHostTabBarSuppressor {
     public private(set) weak var suppressedBar: UIView?
     public private(set) var isSuppressing: Bool = false
     public private(set) var isBlockingHitTest: Bool = false
+    public private(set) var isInAlignedTouchWindow: Bool = false
 
     private var installedClasses: Set<ObjectIdentifier> = []
     private var bypassDepth: Int = 0
+    private var alignedWindowGeneration: Int = 0
 
     // Latest values requested by the host (restored cleanly on rollback).
     private var lastRequestedAlpha: CGFloat = 1.0
@@ -51,6 +53,10 @@ public final class LKHostTabBarSuppressor {
     private init() {}
 
     public func suppress(_ bar: UIView, blockHitTest: Bool) {
+        if suppressedBar === bar && isInAlignedTouchWindow && blockHitTest {
+            // Do not cancel an in-flight aligned tap mid-press; the window auto-relocks on expiry.
+            return
+        }
         if suppressedBar !== bar {
             // Release any prior bar before binding a new one.
             if suppressedBar != nil {
@@ -78,7 +84,46 @@ public final class LKHostTabBarSuppressor {
         }
     }
 
+    /// Briefly unlocks the bound host bar at `alpha = 0.011` solely for a single coordinate-aligned
+    /// hardware tap on one of our 4 capsule slots, then automatically relocks (`a=0, hid=1, ue=0, blk=1`).
+    public func beginAlignedTouchWindow(for bar: UIView, duration: TimeInterval = 0.55, onExpire: @escaping @MainActor () -> Void) {
+        if suppressedBar !== bar {
+            suppress(bar, blockHitTest: true)
+        }
+        alignedWindowGeneration += 1
+        let gen = alignedWindowGeneration
+        isInAlignedTouchWindow = true
+        isBlockingHitTest = false
+
+        withProgrammaticBypass {
+            bar.alpha = LKTabBarAlignmentMath.invisibleTouchAliveAlpha
+            bar.isHidden = false
+            bar.isUserInteractionEnabled = true
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+            guard let self, self.alignedWindowGeneration == gen else { return }
+            self.endAlignedTouchWindow()
+            onExpire()
+        }
+    }
+
+    public func endAlignedTouchWindow() {
+        alignedWindowGeneration += 1
+        isInAlignedTouchWindow = false
+        guard isSuppressing, let bar = suppressedBar else { return }
+        isBlockingHitTest = true
+        withProgrammaticBypass {
+            bar.alpha = 0.0
+            bar.isHidden = true
+            bar.isUserInteractionEnabled = false
+            bar.transform = savedTransform
+        }
+    }
+
     public func restore() {
+        alignedWindowGeneration += 1
+        isInAlignedTouchWindow = false
         guard let bar = suppressedBar else {
             isSuppressing = false
             isBlockingHitTest = false
@@ -109,7 +154,7 @@ public final class LKHostTabBarSuppressor {
 
     /// Re-enforces suppression directly if the host mutated its layer or replaced state externally.
     public func reinforceIfNeeded() {
-        guard isSuppressing, let bar = suppressedBar else { return }
+        guard isSuppressing, !isInAlignedTouchWindow, let bar = suppressedBar else { return }
         let targetAlpha: CGFloat = isBlockingHitTest ? 0.0 : LKTabBarAlignmentMath.invisibleTouchAliveAlpha
         let targetHidden: Bool = isBlockingHitTest
         let targetInteraction: Bool = !isBlockingHitTest

@@ -24,6 +24,33 @@ public enum LKTabBarAlignmentMath {
     }
 }
 
+/// Pure-Swift hit-zone classifier for Apple's native iOS 26/27 floating `UITabBar` geometry
+/// (`[4-tab capsule] + [gap] + [trailing UISearchTab circle]`), avoiding private subview class names.
+public enum LKNativeDockHitZone: Equatable, Sendable {
+    case tab(index: Int)
+    case search
+}
+
+public enum LKNativeDockSlotGeometry {
+    public static func classify(pointX: CGFloat, barWidth: CGFloat) -> LKNativeDockHitZone? {
+        guard barWidth > 200 else { return nil }
+        let capsuleLeft = max(16, barWidth * 0.05)
+        let searchLeft = barWidth - max(88, barWidth * 0.235)
+        let searchRight = barWidth - 10
+        let capsuleRight = searchLeft - 12
+
+        if pointX >= searchLeft && pointX <= searchRight {
+            return .search
+        }
+        if pointX >= capsuleLeft && pointX <= capsuleRight && capsuleRight > capsuleLeft + 40 {
+            let ratio = (pointX - capsuleLeft) / (capsuleRight - capsuleLeft)
+            let rawIndex = Int((ratio * 4.0).rounded(.down))
+            return .tab(index: min(max(rawIndex, 0), 3))
+        }
+        return nil
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 import LuminaCore
@@ -93,8 +120,12 @@ public final class LKHostTabBarAdapter {
         var slotCenterInContainer: CGPoint
         var diagnosticTag: String
 
-        var hasProgrammaticTrigger: Bool {
-            controlTarget != nil || (collectionView != nil && collectionIndexPath != nil) || mappedTabBarIndex != nil
+        /// Whether this tab has a real target-action `UIControl` or `UICollectionViewCell` trigger.
+        /// Note: `mappedTabBarIndex` alone is NOT treated as sufficient on custom bars because hosts
+        /// like Douyin lazily populate `viewControllers` (`count == 1` at launch) and drive switching
+        /// through slot `UITapGestureRecognizer`s.
+        var hasDirectControlOrCollectionTrigger: Bool {
+            controlTarget != nil || (collectionView != nil && collectionIndexPath != nil)
         }
     }
 
@@ -124,12 +155,6 @@ public final class LKHostTabBarAdapter {
 
     public func recordActionDiagnostic(_ text: String) {
         lastActionDiagnostic = text
-    }
-
-    /// Whether any bound custom tab uses coordinate-aligned native `UITouch` redirect.
-    private var needsDirectTouchRedirectForTabs: Bool {
-        guard snapshot.mode == .customBottomStrip else { return false }
-        return customBindings.values.contains { !$0.hasProgrammaticTrigger }
     }
 
     /// Re-scans the key window hierarchy to locate or refresh the host bottom tab bar and dynamic unread badges.
@@ -257,7 +282,10 @@ public final class LKHostTabBarAdapter {
                 savedContainerTransform = targetView.transform
                 isHostBarCurrentlyHidden = true
             }
-            LKHostTabBarSuppressor.shared.suppress(targetView, blockHitTest: !needsDirectTouchRedirectForTabs)
+            // ALWAYS permanently block touches & hide the native bar at rest (`a=0, hid=1, ue=0, blk=1`)
+            // so center `[+]` Camera and launch/dismiss flashes can NEVER leak through.
+            // Coordinate-aligned taps briefly unlock strictly for the exact target slot inside `prepareAlignedDirectTabTouch`.
+            LKHostTabBarSuppressor.shared.suppress(targetView, blockHitTest: true)
         } else {
             restoreHostTabBarIfNeeded()
         }
@@ -295,7 +323,7 @@ public final class LKHostTabBarAdapter {
         guard snapshot.mode == .customBottomStrip,
               let container = customBarContainer,
               let binding = customBindings[kind],
-              !binding.hasProgrammaticTrigger,
+              !binding.hasDirectControlOrCollectionTrigger,
               container.window != nil else {
             return nil
         }
@@ -305,9 +333,14 @@ public final class LKHostTabBarAdapter {
             return cached
         }
 
-        // Keep container invisible yet touch-eligible (alpha = 0.012 > 0.01).
+        // Briefly unlock the permanently shielded bar strictly for this finger press on a validated capsule slot.
+        // Auto-relocks to `a=0, hid=1, ue=0, blk=1` after 0.55s so `[+]` stays permanently dead.
+        LKHostTabBarSuppressor.shared.beginAlignedTouchWindow(for: container, duration: 0.55) { [weak self] in
+            self?.resetContainerAlignmentImmediately()
+        }
+
         let alignedHit = LKHostTabBarSuppressor.shared.withProgrammaticBypass { () -> UIView? in
-            container.alpha = max(container.alpha, LKTabBarAlignmentMath.invisibleTouchAliveAlpha)
+            container.alpha = LKTabBarAlignmentMath.invisibleTouchAliveAlpha
             container.isHidden = false
             container.isUserInteractionEnabled = true
 
@@ -326,18 +359,9 @@ public final class LKHostTabBarAdapter {
         lastRedirectView = alignedHit
         inferredCustomSelectedTab = kind
         snapshot.selectedTab = kind
+        recordActionDiagnostic("redirect:\(kind.displayTitle) -> \(alignedHit.map { shortClassName($0) } ?? "nil")")
 
-        scheduleContainerAlignmentRestore()
         return alignedHit
-    }
-
-    private func scheduleContainerAlignmentRestore() {
-        alignmentRestoreGeneration += 1
-        let gen = alignmentRestoreGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { [weak self] in
-            guard let self, self.alignmentRestoreGeneration == gen else { return }
-            self.resetContainerAlignmentImmediately()
-        }
     }
 
     private func resetContainerAlignmentImmediately() {
@@ -934,7 +958,10 @@ public final class LKHostTabBarAdapter {
             let count = extractBadgeCount(in: raw)
             if count > 0 { return count }
         }
-        if let parent = binding.labelView?.superview {
+        // Only fall back to labelView.superview when it is strictly a single-slot view (never a bar-wide row!).
+        if let parent = binding.labelView?.superview,
+           let barWidth = customBarContainer?.bounds.width,
+           parent.bounds.width <= barWidth * 0.28 {
             return extractBadgeCount(in: parent)
         }
         return 0

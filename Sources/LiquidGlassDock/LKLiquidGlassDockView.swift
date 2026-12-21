@@ -104,8 +104,10 @@ public final class LKLiquidGlassDockView: UIView {
             return nil
         }
 
-        // 2. Native iOS 26/27 UITabBarController mode: pass real touches straight to Apple's
-        //    Liquid Glass capsule, lifting droplet lens, and detached UISearchTab circle.
+        // 2. Native iOS 26/27 UITabBarController mode: genuine system Liquid Glass capsule + UISearchTab.
+        //    For gesture-driven custom host bars (`gr=2..3`, zero UIControl, lazy TabVC count=1),
+        //    route hardware touches directly into the coordinate-aligned host slot (or Search button)
+        //    while sliding the native Liquid Glass selection pill cleanly in sync!
         if #available(iOS 26.0, *), requestedRenderStyle == .nativeUITabBar,
            let nativeVC = nativeDockControllerStorage as? LKNativeDockTabBarController,
            !nativeVC.view.isHidden, nativeVC.view.alpha > 0.01 {
@@ -118,7 +120,36 @@ public final class LKLiquidGlassDockView: UIView {
                     || hitClass.contains("TransitionView")
                     || hitClass.contains("WrapperView")
                 if !isWrapper && (hit.isDescendant(of: nativeVC.tabBar) || pInNative.y >= nativeVC.tabBar.frame.minY - 8) {
-                    return hit
+                    let pInTabBar = convert(point, to: nativeVC.tabBar)
+                    if let zone = LKNativeDockSlotGeometry.classify(pointX: pInTabBar.x, barWidth: nativeVC.tabBar.bounds.width) {
+                        switch zone {
+                        case .search:
+                            if let directSearch = resolveDirectSearchTouchTarget?() {
+                                let ts = event?.timestamp ?? CACurrentMediaTime()
+                                if abs(ts - lastRedirectEventTimestamp) > 0.06 {
+                                    lastRedirectEventTimestamp = ts
+                                    onDiagnosticEvent?("nativeSearch:directTouch -> \(String(describing: type(of: directSearch)))")
+                                }
+                                return directSearch
+                            }
+                            return hit
+                        case .tab(let idx):
+                            if let kind = LKHostTabKind(rawValue: idx),
+                               let window,
+                               let alignedHostView = resolveAlignedTabTouchTarget?(kind, convert(point, to: window), window, event) {
+                                let ts = event?.timestamp ?? CACurrentMediaTime()
+                                if abs(ts - lastRedirectEventTimestamp) > 0.06 {
+                                    lastRedirectEventTimestamp = ts
+                                    setSelectedTab(kind, animated: true)
+                                    onDirectTabTouchForwarded?(kind)
+                                }
+                                return alignedHostView
+                            }
+                            return hit
+                        }
+                    }
+                    // Gap between capsule and Search circle: pass straight through to feed video (never `[+]`).
+                    return nil
                 }
             }
             return nil

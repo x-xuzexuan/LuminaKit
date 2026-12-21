@@ -108,8 +108,8 @@ public final class LKHostCoordinator {
         dockView.onDirectTabTouchForwarded = { [weak self] _ in
             guard let self else { return }
             self.dockView.setScrollHidden(false, animated: true)
-            // Wait long enough for Douyin's tab transition to finish before reconciling selection highlight.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.50) { [weak self] in
+            // Wait strictly longer than the 0.55s aligned-touch window so we never cut off an in-flight tap.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.68) { [weak self] in
                 self?.lifecycle.performInspection()
             }
         }

@@ -374,4 +374,19 @@ final class M2HostAndSettingsTests: XCTestCase {
         )
         XCTAssertTrue(diag.formattedReport().contains("最近操作: tab=消息 path=TabVC[2] prev=0->2 vcChg=1"))
     }
+
+    func testNativeDockSlotGeometryAcrossIPhoneWidths() {
+        for width in [CGFloat(375), CGFloat(393), CGFloat(440)] {
+            // 4 capsule slots
+            XCTAssertEqual(LKNativeDockSlotGeometry.classify(pointX: width * 0.14, barWidth: width), .tab(index: 0))
+            XCTAssertEqual(LKNativeDockSlotGeometry.classify(pointX: width * 0.30, barWidth: width), .tab(index: 1))
+            XCTAssertEqual(LKNativeDockSlotGeometry.classify(pointX: width * 0.47, barWidth: width), .tab(index: 2))
+            XCTAssertEqual(LKNativeDockSlotGeometry.classify(pointX: width * 0.65, barWidth: width), .tab(index: 3))
+            // Detached Search circle
+            XCTAssertEqual(LKNativeDockSlotGeometry.classify(pointX: width * 0.87, barWidth: width), .search)
+            // Outer margins and inter-capsule gap must pass through (never accidentally select a tab or `+`)
+            XCTAssertNil(LKNativeDockSlotGeometry.classify(pointX: 4, barWidth: width))
+            XCTAssertNil(LKNativeDockSlotGeometry.classify(pointX: width - 3, barWidth: width))
+        }
+    }
 }
