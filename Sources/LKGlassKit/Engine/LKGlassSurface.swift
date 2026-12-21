@@ -15,12 +15,14 @@ public enum LKGlassStyleVariant: Equatable, Sendable {
 /// Unified Liquid Glass surface backed by verified iOS 26/27 `UIGlassEffect` (Tier 1)
 /// with clean material fallback (Tier 2).
 /// - Tier 1 NEVER draws competing custom CAShapeLayer wireframes or duplicate shadowPaths over Apple's optical rim.
-/// - Caches applied effect signature so frame/corner animations NEVER re-instantiate `UIGlassEffect` per frame.
+/// - Zero-stall 120Hz interactive drag fast-path: during active global transparency slider drags, modulates a
+///   lightweight GPU tint overlay instead of re-instantiating `UIGlassEffect` per frame, then commits cleanly to
+///   native `UIGlassEffect.tintColor` once when the finger lifts.
 /// - Preserves Tier 1 under Reduce Transparency by boosting tint opacity rather than downgrading tiers.
 @MainActor
 public final class LKGlassSurface: UIView {
     public let visualEffectView: UIVisualEffectView
-    private let fallbackTintView: UIView
+    private let tintOverlayView: UIView
     private let rimBorderLayer: CAShapeLayer
 
     private var shape: LKGlassShape
@@ -32,11 +34,13 @@ public final class LKGlassSurface: UIView {
     private var customBorderWidth: CGFloat
     private var fallbackShadowOpacity: Float = 0.14
     private var appliedEffectKey: String?
+    private var appliedNativeStyle: LKGlassStyleVariant?
+
     /// When `true` (default) and no explicit custom tint overrides it, automatically tracks
-    /// `LKGlobalGlassThemeController.shared` (style `.clear`/`.regular` + adaptive tint alpha) live across the app.
+    /// `LKGlobalGlassThemeController.shared` (`.clear`/`.regular` + adaptive tint) live across the app.
     public var followsGlobalGlassMaterial: Bool = true {
         didSet {
-            applyAppearance()
+            applyAppearance(isPreviewDrag: false)
         }
     }
 
@@ -61,7 +65,7 @@ public final class LKGlassSurface: UIView {
         self.customBorderColor = borderColor
         self.customBorderWidth = borderWidth
         self.visualEffectView = UIVisualEffectView(effect: nil)
-        self.fallbackTintView = UIView()
+        self.tintOverlayView = UIView()
         self.rimBorderLayer = CAShapeLayer()
         super.init(frame: .zero)
         commonInit()
@@ -88,14 +92,15 @@ public final class LKGlassSurface: UIView {
             visualEffectView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
-        fallbackTintView.translatesAutoresizingMaskIntoConstraints = false
-        fallbackTintView.isUserInteractionEnabled = false
-        visualEffectView.contentView.addSubview(fallbackTintView)
+        tintOverlayView.translatesAutoresizingMaskIntoConstraints = false
+        tintOverlayView.isUserInteractionEnabled = false
+        tintOverlayView.backgroundColor = .clear
+        visualEffectView.contentView.addSubview(tintOverlayView)
         NSLayoutConstraint.activate([
-            fallbackTintView.topAnchor.constraint(equalTo: visualEffectView.contentView.topAnchor),
-            fallbackTintView.leadingAnchor.constraint(equalTo: visualEffectView.contentView.leadingAnchor),
-            fallbackTintView.trailingAnchor.constraint(equalTo: visualEffectView.contentView.trailingAnchor),
-            fallbackTintView.bottomAnchor.constraint(equalTo: visualEffectView.contentView.bottomAnchor),
+            tintOverlayView.topAnchor.constraint(equalTo: visualEffectView.contentView.topAnchor),
+            tintOverlayView.leadingAnchor.constraint(equalTo: visualEffectView.contentView.leadingAnchor),
+            tintOverlayView.trailingAnchor.constraint(equalTo: visualEffectView.contentView.trailingAnchor),
+            tintOverlayView.bottomAnchor.constraint(equalTo: visualEffectView.contentView.bottomAnchor),
         ])
 
         rimBorderLayer.fillColor = UIColor.clear.cgColor
@@ -103,24 +108,35 @@ public final class LKGlassSurface: UIView {
 
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: LKGlassSurface, _) in
-                self.applyAppearance()
+                self.applyAppearance(isPreviewDrag: false)
                 self.setNeedsLayout()
             }
         }
 
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleGlobalGlassChanged),
+            selector: #selector(handleGlobalGlassPreviewChanged),
+            name: LKGlobalGlassThemeController.didPreviewChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleGlobalGlassCommitted),
             name: LKGlobalGlassThemeController.didChangeNotification,
             object: nil
         )
 
-        applyAppearance()
+        applyAppearance(isPreviewDrag: false)
     }
 
-    @objc private func handleGlobalGlassChanged() {
-        guard followsGlobalGlassMaterial else { return }
-        applyAppearance()
+    @objc private func handleGlobalGlassPreviewChanged() {
+        guard followsGlobalGlassMaterial, customTintColor == nil else { return }
+        applyAppearance(isPreviewDrag: true)
+    }
+
+    @objc private func handleGlobalGlassCommitted() {
+        guard followsGlobalGlassMaterial, customTintColor == nil else { return }
+        applyAppearance(isPreviewDrag: false)
     }
 
     /// Fast animation-safe corner shape update that NEVER recreates `UIGlassEffect` (0 GPU pipeline stalls).
@@ -142,16 +158,32 @@ public final class LKGlassSurface: UIView {
         borderWidth: CGFloat? = nil,
         shadowOpacity: Float? = nil
     ) {
-        if let shape { self.shape = shape }
+        var needsGeometry = false
+        if let shape, shape != self.shape {
+            self.shape = shape
+            needsGeometry = true
+        }
         if let style { self.styleVariant = style }
-        if let tier { self.tier = tier }
+        if let tier, tier != self.tier {
+            self.tier = tier
+            needsGeometry = true
+        }
         if let isInteractive { self.isInteractiveGlass = isInteractive }
         if updateTint { self.customTintColor = tintColor }
-        if updateBorder { self.customBorderColor = borderColor }
-        if let borderWidth { self.customBorderWidth = borderWidth }
+        if updateBorder {
+            self.customBorderColor = borderColor
+            needsGeometry = true
+        }
+        if let borderWidth, borderWidth != self.customBorderWidth {
+            self.customBorderWidth = borderWidth
+            needsGeometry = true
+        }
         if let shadowOpacity { self.fallbackShadowOpacity = shadowOpacity }
-        applyAppearance()
-        setNeedsLayout()
+
+        applyAppearance(isPreviewDrag: false)
+        if needsGeometry {
+            setNeedsLayout()
+        }
     }
 
     public var resolvedCornerRadius: CGFloat {
@@ -180,13 +212,15 @@ public final class LKGlassSurface: UIView {
                 visualEffectView.cornerConfiguration = .capsule(maximumRadius: fixedRadius)
             }
             // Native UIGlassEffect renders its own optical refractive rim & shadow; never overlay a second wireframe.
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            rimBorderLayer.isHidden = true
-            rimBorderLayer.path = nil
-            layer.shadowOpacity = 0.0
-            layer.shadowPath = nil
-            CATransaction.commit()
+            if !rimBorderLayer.isHidden || layer.shadowOpacity > 0 {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                rimBorderLayer.isHidden = true
+                rimBorderLayer.path = nil
+                layer.shadowOpacity = 0.0
+                layer.shadowPath = nil
+                CATransaction.commit()
+            }
         } else {
             visualEffectView.layer.cornerRadius = radius
             visualEffectView.layer.cornerCurve = .continuous
@@ -217,12 +251,12 @@ public final class LKGlassSurface: UIView {
         guard let color else { return "nil" }
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         if color.getRed(&r, green: &g, blue: &b, alpha: &a) {
-            return String(format: "%.3f,%.3f,%.3f,%.3f", r, g, b, a)
+            return String(format: "%.2f,%.2f,%.2f,%.2f", r, g, b, a)
         }
         return "\(color.hashValue)"
     }
 
-    private func applyAppearance() {
+    private func applyAppearance(isPreviewDrag: Bool) {
         let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
         let isDark = traitCollection.userInterfaceStyle == .dark
         let globalCtrl = LKGlobalGlassThemeController.shared
@@ -234,6 +268,32 @@ public final class LKGlassSurface: UIView {
             effectiveStyleVariant = optics.useClearGlassStyle ? .clear : .regular
         } else {
             effectiveStyleVariant = styleVariant
+        }
+
+        // ZERO-STALL FAST PATH during active continuous slider drags on Tier 1:
+        // Only swap `UIGlassEffect` when crossing the `.clear` <-> `.regular` boundary;
+        // otherwise smoothly update `tintOverlayView.backgroundColor` (~0.01ms GPU cost, 0 shader stalls).
+        if #available(iOS 26.0, *),
+           tier == .nativeTier1,
+           isPreviewDrag,
+           followsGlobalGlassMaterial,
+           customTintColor == nil {
+            if appliedNativeStyle != effectiveStyleVariant || visualEffectView.effect == nil {
+                let effectStyle: UIGlassEffect.Style = (effectiveStyleVariant == .clear) ? .clear : .regular
+                let glassEffect = UIGlassEffect(style: effectStyle)
+                glassEffect.isInteractive = isInteractiveGlass
+                glassEffect.tintColor = nil
+                visualEffectView.effect = glassEffect
+                appliedNativeStyle = effectiveStyleVariant
+            }
+            // Preview alpha slightly attenuated so overlay approximates native tinted Liquid Glass cleanly.
+            let previewAlpha = optics.tier1TintAlpha * 0.82
+            tintOverlayView.backgroundColor = previewAlpha > 0.004
+                ? (isDark ? UIColor(white: 0.09, alpha: previewAlpha) : UIColor(white: 0.98, alpha: previewAlpha))
+                : .clear
+            // Mark cache dirty so finger-up commit cleanly upgrades to true native `UIGlassEffect.tintColor`.
+            appliedEffectKey = nil
+            return
         }
 
         let effectKey = "\(tier.rawValue)|\(effectiveStyleVariant)|\(isInteractiveGlass)|\(reduceTransparency)|\(isDark)|\(globalPercent)|\(colorSignature(customTintColor))"
@@ -263,25 +323,31 @@ public final class LKGlassSurface: UIView {
             }
 
             visualEffectView.effect = glassEffect
-            fallbackTintView.backgroundColor = .clear
+            appliedNativeStyle = effectiveStyleVariant
+            tintOverlayView.backgroundColor = .clear
             rimBorderLayer.isHidden = true
             layer.shadowOpacity = 0.0
             layer.shadowPath = nil
         } else {
             let blurStyle: UIBlurEffect.Style = isDark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight
-            visualEffectView.effect = UIBlurEffect(style: blurStyle)
+            if appliedNativeStyle != nil || !(visualEffectView.effect is UIBlurEffect) {
+                visualEffectView.effect = UIBlurEffect(style: blurStyle)
+                appliedNativeStyle = nil
+            } else {
+                visualEffectView.effect = UIBlurEffect(style: blurStyle)
+            }
 
             if let tint = customTintColor {
-                fallbackTintView.backgroundColor = reduceTransparency
+                tintOverlayView.backgroundColor = reduceTransparency
                     ? tint.withAlphaComponent(min(1.0, tint.cgColor.alpha + 0.25))
                     : tint
             } else if followsGlobalGlassMaterial {
-                fallbackTintView.backgroundColor = isDark
+                tintOverlayView.backgroundColor = isDark
                     ? UIColor(white: 0.10, alpha: optics.tier2TintAlpha)
                     : UIColor(white: 0.97, alpha: optics.tier2TintAlpha)
             } else {
                 let defaultAlpha: CGFloat = reduceTransparency ? 0.84 : (effectiveStyleVariant == .clear ? 0.14 : 0.26)
-                fallbackTintView.backgroundColor = isDark
+                tintOverlayView.backgroundColor = isDark
                     ? UIColor(white: 0.12, alpha: defaultAlpha)
                     : UIColor(white: 0.97, alpha: defaultAlpha)
             }

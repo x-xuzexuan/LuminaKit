@@ -176,9 +176,15 @@ public final class MotionTuningDrawerViewController: UIViewController {
         slider.value = Float(current.tintDensity)
         slider.addAction(UIAction { [weak slider, weak valueLabel] _ in
             guard let slider, let valueLabel else { return }
-            let updated = LKGlobalGlassThemeController.shared.setTintDensity(Double(slider.value))
+            let updated = LKGlobalGlassThemeController.shared.setTintDensity(
+                Double(slider.value),
+                isInteracting: true
+            )
             valueLabel.text = "\(updated.transparencyPercent)%（色调 \(updated.tintDensityPercent)%）"
         }, for: .valueChanged)
+        slider.addAction(UIAction { _ in
+            LKGlobalGlassThemeController.shared.commitInteractiveAdjustment()
+        }, for: [.touchUpInside, .touchUpOutside, .touchCancel])
 
         container.addArrangedSubview(topRow)
         container.addArrangedSubview(slider)

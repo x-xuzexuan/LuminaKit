@@ -56,6 +56,12 @@ public final class LKLiquidGlassOpacityControlView: UIView {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleGlobalGlassChanged),
+            name: LKGlobalGlassThemeController.didPreviewChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleGlobalGlassChanged),
             name: LKGlobalGlassThemeController.didChangeNotification,
             object: nil
         )
@@ -307,10 +313,18 @@ public final class LKLiquidGlassOpacityControlView: UIView {
         slider.isContinuous = true
         slider.addAction(UIAction { [weak self] _ in
             guard let self, !self.isSyncingFromController else { return }
-            // Left (0.0) = Clear (transparency 1.0); Right (1.0) = Tinted (transparency 0.0).
-            let updated = LKGlobalGlassThemeController.shared.setTintDensity(Double(self.slider.value))
+            // Zero-stall interactive drag: updates GPU tint overlay & numeric readout without UserDefaults/UIButton churn.
+            let updated = LKGlobalGlassThemeController.shared.setTintDensity(
+                Double(self.slider.value),
+                isInteracting: true
+            )
             self.onTransparencyChanged?(updated)
         }, for: .valueChanged)
+        slider.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            LKGlobalGlassThemeController.shared.commitInteractiveAdjustment()
+            self.onTransparencyChanged?(LKGlobalGlassThemeController.shared.settings)
+        }, for: [.touchUpInside, .touchUpOutside, .touchCancel])
 
         sliderRow.addArrangedSubview(clearIconButton)
         sliderRow.addArrangedSubview(slider)

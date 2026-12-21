@@ -1,5 +1,6 @@
 import UIKit
 import LuminaCore
+import LKGlassKit
 
 public enum DemoBackdropPreset: Int, CaseIterable {
     case darkAurora = 0
@@ -104,7 +105,7 @@ public final class DemoCanvasBackdropView: UIView {
             photoImageView.image = image
             photoImageView.isHidden = false
             hasCustomPhotoWallpaper = true
-            rawPhotoZones = Self.sampleZones(from: image)
+            rawPhotoZones = LKImageDownsampler.sampleLuminanceZones(from: image)
         } else {
             photoImageView.image = nil
             photoImageView.isHidden = true
@@ -189,55 +190,5 @@ public final class DemoCanvasBackdropView: UIView {
             orbLayers[idx].frame = frame
         }
         CATransaction.commit()
-    }
-
-    /// Downsamples the chosen wallpaper into an 18x36 RGBA8 grid to compute real per-zone WCAG luminance
-    /// (topChromeZone, middleContentZone, bottomDockZone) in <1ms on background/change only.
-    private static func sampleZones(from image: UIImage) -> ZoneLuminanceSnapshot {
-        guard let cgImage = image.cgImage else {
-            return ZoneLuminanceSnapshot.uniform(0.45)
-        }
-        let width = 18
-        let height = 36
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-
-        guard let ctx = CGContext(
-            data: &pixels,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo
-        ) else {
-            return ZoneLuminanceSnapshot.uniform(0.45)
-        }
-
-        ctx.interpolationQuality = .low
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-        func averageLuminance(rowRange: Range<Int>) -> Double {
-            var sum = 0.0
-            var count = 0
-            for y in rowRange {
-                for x in 0..<width {
-                    let offset = (y * width + x) * 4
-                    let r = Double(pixels[offset]) / 255.0
-                    let g = Double(pixels[offset + 1]) / 255.0
-                    let b = Double(pixels[offset + 2]) / 255.0
-                    sum += WCAGContrastChecker.relativeLuminance(r: r, g: g, b: b)
-                    count += 1
-                }
-            }
-            return count > 0 ? sum / Double(count) : 0.45
-        }
-
-        // CoreGraphics bitmap row 0 is top when drawn via CGContext with default UIImage orientation top-down
-        let topZone = averageLuminance(rowRange: 0..<10)
-        let midZone = averageLuminance(rowRange: 10..<26)
-        let botZone = averageLuminance(rowRange: 26..<36)
-        return ZoneLuminanceSnapshot(topChrome: topZone, middleContent: midZone, bottomDock: botZone)
     }
 }

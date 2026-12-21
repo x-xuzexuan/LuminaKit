@@ -37,7 +37,7 @@ public final class DMNotificationCoordinator: NSObject {
 
     public func attach(to window: UIWindow) {
         self.hostWindow = window
-        ensureTickTimer()
+        syncTickTimerLifecycle()
     }
 
     public func updateEnvironment(
@@ -135,6 +135,7 @@ public final class DMNotificationCoordinator: NSObject {
         cardView?.removeFromSuperview()
         cardView = nil
         mountManager.detachAll()
+        syncTickTimerLifecycle()
         notifyStatus("Reset")
     }
 
@@ -167,6 +168,7 @@ public final class DMNotificationCoordinator: NSObject {
             collapseAndUnmountCard()
             notifyStatus("Auto/Manual Dismissed")
         }
+        syncTickTimerLifecycle()
     }
 
     private func ensureCard(on mount: DMNotificationMount) -> LKDMNotificationCardView {
@@ -331,21 +333,35 @@ public final class DMNotificationCoordinator: NSObject {
         }
     }
 
-    // MARK: - Tick Loop
+    // MARK: - Demand-Driven Tick Loop (0Hz when idle for zero battery/CPU drain)
 
-    private func ensureTickTimer() {
-        tickTimer?.invalidate()
-        let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let action = self.queue.tick(now: CACurrentMediaTime())
-                if action != .noop {
-                    self.execute(action: action)
+    private func syncTickTimerLifecycle() {
+        let needsTick: Bool
+        switch queue.state {
+        case .idle:
+            needsTick = !queue.pendingQueue.isEmpty
+        case .showing, .suspendedForChat, .pendingResume:
+            needsTick = true
+        }
+        if needsTick {
+            guard tickTimer == nil else { return }
+            let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let action = self.queue.tick(now: CACurrentMediaTime())
+                    if action != .noop {
+                        self.execute(action: action)
+                    } else {
+                        self.syncTickTimerLifecycle()
+                    }
                 }
             }
+            RunLoop.main.add(timer, forMode: .common)
+            self.tickTimer = timer
+        } else {
+            tickTimer?.invalidate()
+            tickTimer = nil
         }
-        RunLoop.main.add(timer, forMode: .common)
-        self.tickTimer = timer
     }
 
     private func notifyStatus(_ detail: String) {

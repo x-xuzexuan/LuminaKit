@@ -135,7 +135,8 @@ public final class MockFloatingChatViewController: UIViewController, UITableView
     }
 
     @objc private func handleGlobalGlassChanged() {
-        applyEnvironment(appearance: appearance, backdropLuminance: backdropLuminance, tier: tier)
+        // Visible bubble & pill cells observe `LKGlobalGlassThemeController` directly -> zero tableView.reloadData()!
+        applyGlassChromeMaterials()
     }
 
     public override func viewDidAppear(_ animated: Bool) {
@@ -319,7 +320,11 @@ public final class MockFloatingChatViewController: UIViewController, UITableView
         self.appearance = appearance
         self.backdropLuminance = backdropLuminance
         self.tier = tier
+        applyGlassChromeMaterials()
+        tableView.reloadData()
+    }
 
+    private func applyGlassChromeMaterials() {
         let isLight = (appearance == .light)
         overrideUserInterfaceStyle = isLight ? .light : .dark
 
@@ -404,8 +409,6 @@ public final class MockFloatingChatViewController: UIViewController, UITableView
             button.updateTier(tier)
             button.updateAppearance(foregroundTint: primaryInk, updateTint: true)
         }
-
-        tableView.reloadData()
     }
 
     private func sendCurrentText() {
