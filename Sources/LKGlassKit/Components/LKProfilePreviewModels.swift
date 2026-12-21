@@ -197,7 +197,7 @@ public struct LKProfilePreviewSnapshot: Equatable, Sendable {
 
 #if canImport(UIKit)
 /// Optional live runtime images (user's own avatar & work covers) bound dynamically in M2/M5.
-public struct LKProfilePreviewMedia {
+public struct LKProfilePreviewMedia: @unchecked Sendable {
     public var avatarImage: UIImage?
     public var workThumbnails: [Int: UIImage]
 
@@ -206,6 +206,8 @@ public struct LKProfilePreviewMedia {
         self.workThumbnails = workThumbnails
     }
 
-    public static let empty = LKProfilePreviewMedia()
+    public static var empty: LKProfilePreviewMedia {
+        LKProfilePreviewMedia()
+    }
 }
 #endif
