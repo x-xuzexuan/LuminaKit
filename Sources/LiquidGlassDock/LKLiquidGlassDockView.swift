@@ -140,8 +140,12 @@ public final class LKLiquidGlassDockView: UIView {
                                 let ts = event?.timestamp ?? CACurrentMediaTime()
                                 if abs(ts - lastRedirectEventTimestamp) > 0.06 {
                                     lastRedirectEventTimestamp = ts
-                                    setSelectedTab(kind, animated: true)
-                                    onDirectTabTouchForwarded?(kind)
+                                    // Mutate UITabBarController.selectedTab asynchronously outside UIWindow.hitTest!
+                                    DispatchQueue.main.async { [weak self] in
+                                        guard let self else { return }
+                                        self.setSelectedTab(kind, animated: true)
+                                        self.onDirectTabTouchForwarded?(kind)
+                                    }
                                 }
                                 return alignedHostView
                             }
@@ -282,9 +286,6 @@ public final class LKLiquidGlassDockView: UIView {
             nativeVC.view.bottomAnchor.constraint(equalTo: bottomAnchor),
             nativeVC.view.heightAnchor.constraint(equalToConstant: 128),
         ])
-        // Drive UIKit appearance transition cleanly on the detached UITabBarController so delegate hooks stay live.
-        nativeVC.beginAppearanceTransition(true, animated: false)
-        nativeVC.endAppearanceTransition()
         nativeDockControllerStorage = nativeVC
     }
 

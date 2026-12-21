@@ -389,4 +389,36 @@ final class M2HostAndSettingsTests: XCTestCase {
             XCTAssertNil(LKNativeDockSlotGeometry.classify(pointX: width - 3, barWidth: width))
         }
     }
+
+    func testCenterPublishControlFilterIsolatesPlusButtonOnly() {
+        // Douyin 5-slot geometry from diagnostic: friends=117, center `+`=196, messages=275
+        XCTAssertTrue(
+            LKCenterControlFilter.isStrictlyBetweenFriendsAndMessages(
+                controlMidX: 196,
+                friendsCenterX: 117,
+                messagesCenterX: 275
+            )
+        )
+        XCTAssertFalse(
+            LKCenterControlFilter.isStrictlyBetweenFriendsAndMessages(
+                controlMidX: 117,
+                friendsCenterX: 117,
+                messagesCenterX: 275
+            )
+        )
+        XCTAssertFalse(
+            LKCenterControlFilter.isStrictlyBetweenFriendsAndMessages(
+                controlMidX: 275,
+                friendsCenterX: 117,
+                messagesCenterX: 275
+            )
+        )
+        XCTAssertFalse(
+            LKCenterControlFilter.isStrictlyBetweenFriendsAndMessages(
+                controlMidX: 39,
+                friendsCenterX: 117,
+                messagesCenterX: 275
+            )
+        )
+    }
 }

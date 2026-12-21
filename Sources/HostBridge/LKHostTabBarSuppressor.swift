@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// Pure-Swift suppression policy deciding when the bound host tab bar MUST stay hidden and
 /// touch-blocked versus restored.
@@ -17,61 +18,232 @@ public enum LKHostBarSuppressionPolicy {
     }
 }
 
+/// Pure-Swift geometry filter identifying a host bar's center publish/camera button (`+`)
+/// sitting strictly between the `朋友` and `消息` tab slots, so it can stay permanently disabled
+/// even during brief aligned-touch windows for `首页 / 朋友 / 消息 / 我`.
+public enum LKCenterControlFilter {
+    public static func isStrictlyBetweenFriendsAndMessages(
+        controlMidX: CGFloat,
+        friendsCenterX: CGFloat,
+        messagesCenterX: CGFloat,
+        inset: CGFloat = 18
+    ) -> Bool {
+        guard messagesCenterX > friendsCenterX + inset * 2 else { return false }
+        return controlMidX > friendsCenterX + inset && controlMidX < messagesCenterX - inset
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 import ObjectiveC.runtime
+import os.lock
 import LuminaCore
 
-/// Targeted, single-class Objective-C runtime shield that permanently suppresses the dynamically
-/// bound host tab bar view while LuminaKit's Liquid Glass dock is active.
+@_silgen_name("object_getClass")
+private func lk_rawObjectGetClass(_ obj: UnsafeRawPointer) -> UnsafeRawPointer?
+
+@_silgen_name("class_getSuperclass")
+private func lk_rawClassGetSuperclass(_ cls: UnsafeRawPointer) -> UnsafeRawPointer?
+
+private typealias LKSetCGFloatIMP = @convention(c) (UnsafeRawPointer, Selector, CGFloat) -> Void
+private typealias LKSetBoolIMP = @convention(c) (UnsafeRawPointer, Selector, Bool) -> Void
+private typealias LKHitTestIMP = @convention(c) (UnsafeRawPointer, Selector, CGPoint, UnsafeRawPointer?) -> UnsafeRawPointer?
+
+private struct LKClassOrigIMPs {
+    var setAlpha: LKSetCGFloatIMP?
+    var setHidden: LKSetBoolIMP?
+    var setUserInteractionEnabled: LKSetBoolIMP?
+    var hitTest: LKHitTestIMP?
+}
+
+/// Zero-ARC, zero-`MainActor.assumeIsolated`, `os_unfair_lock`-protected raw state read by
+/// plain `@convention(c)` method implementations installed on the single host bar subclass.
 ///
-/// Clean-room & safety guarantees:
-/// - Zero private Apple APIs, zero hardcoded host class names, zero mutation of `UIView` globally.
-/// - Uses `class_addMethod` when a selector is inherited so ONLY the bound bar's class is guarded.
-/// - Zero global `viewDidLayoutSubviews` overhead; zero timers.
-/// - Instant zero-restart rollback via `restore()`: clears suppression and restores the host's
-///   latest requested `alpha`, `isHidden`, `isUserInteractionEnabled`, and `transform`.
+/// Using pure C function pointers with `UnsafeRawPointer` eliminates `imp_implementationWithBlock`
+/// heap trampolines, avoids `objc_retain` during `dealloc`, and cannot trap Swift 6 executor checks.
+private final class LKShieldRawState: @unchecked Sendable {
+    static let shared = LKShieldRawState()
+
+    private var lock = os_unfair_lock_s()
+    private var barPtr: UnsafeRawPointer?
+    private var isSuppressing = false
+    private var isBlockingHitTest = false
+    private var bypassDepth = 0
+    private var lastRequestedAlpha: CGFloat = 1.0
+    private var lastRequestedHidden = false
+    private var lastRequestedInteraction = true
+    private var origIMPs: [UInt: LKClassOrigIMPs] = [:]
+
+    func hasInstalled(classKey: UInt) -> Bool {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return origIMPs[classKey] != nil
+    }
+
+    func registerOrigIMPs(classKey: UInt, _ imps: LKClassOrigIMPs) {
+        os_unfair_lock_lock(&lock)
+        origIMPs[classKey] = imps
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func setActive(barPtr: UnsafeRawPointer?, suppressing: Bool, blockingHitTest: Bool) {
+        os_unfair_lock_lock(&lock)
+        self.barPtr = barPtr
+        self.isSuppressing = suppressing
+        self.isBlockingHitTest = blockingHitTest
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func seedRequested(alpha: CGFloat, hidden: Bool, interaction: Bool) {
+        os_unfair_lock_lock(&lock)
+        self.lastRequestedAlpha = alpha
+        self.lastRequestedHidden = hidden
+        self.lastRequestedInteraction = interaction
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func snapshotRequested() -> (alpha: CGFloat, hidden: Bool, interaction: Bool) {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return (lastRequestedAlpha, lastRequestedHidden, lastRequestedInteraction)
+    }
+
+    func enterBypass() {
+        os_unfair_lock_lock(&lock)
+        bypassDepth += 1
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func leaveBypass() {
+        os_unfair_lock_lock(&lock)
+        bypassDepth = max(0, bypassDepth - 1)
+        os_unfair_lock_unlock(&lock)
+    }
+
+    private func lookupOrigIMP(for objPtr: UnsafeRawPointer) -> LKClassOrigIMPs? {
+        var clsPtr = lk_rawObjectGetClass(objPtr)
+        while let current = clsPtr {
+            let key = UInt(bitPattern: current)
+            if let hit = origIMPs[key] {
+                return hit
+            }
+            clsPtr = lk_rawClassGetSuperclass(current)
+        }
+        return nil
+    }
+
+    func handleSetAlpha(_ objPtr: UnsafeRawPointer, _ sel: Selector, _ requested: CGFloat) {
+        os_unfair_lock_lock(&lock)
+        let orig = lookupOrigIMP(for: objPtr)?.setAlpha
+        var valueToPass = requested
+        if isSuppressing && bypassDepth == 0 && objPtr == barPtr {
+            if requested > 0.02 {
+                lastRequestedAlpha = requested
+            }
+            valueToPass = isBlockingHitTest ? 0.0 : LKTabBarAlignmentMath.invisibleTouchAliveAlpha
+        }
+        os_unfair_lock_unlock(&lock)
+        orig?(objPtr, sel, valueToPass)
+    }
+
+    func handleSetHidden(_ objPtr: UnsafeRawPointer, _ sel: Selector, _ requested: Bool) {
+        os_unfair_lock_lock(&lock)
+        let orig = lookupOrigIMP(for: objPtr)?.setHidden
+        var valueToPass = requested
+        if isSuppressing && bypassDepth == 0 && objPtr == barPtr {
+            lastRequestedHidden = requested
+            valueToPass = isBlockingHitTest
+        }
+        os_unfair_lock_unlock(&lock)
+        orig?(objPtr, sel, valueToPass)
+    }
+
+    func handleSetUserInteractionEnabled(_ objPtr: UnsafeRawPointer, _ sel: Selector, _ requested: Bool) {
+        os_unfair_lock_lock(&lock)
+        let orig = lookupOrigIMP(for: objPtr)?.setUserInteractionEnabled
+        var valueToPass = requested
+        if isSuppressing && bypassDepth == 0 && objPtr == barPtr {
+            lastRequestedInteraction = requested
+            valueToPass = !isBlockingHitTest
+        }
+        os_unfair_lock_unlock(&lock)
+        orig?(objPtr, sel, valueToPass)
+    }
+
+    func handleHitTest(_ objPtr: UnsafeRawPointer, _ sel: Selector, _ point: CGPoint, _ eventPtr: UnsafeRawPointer?) -> UnsafeRawPointer? {
+        os_unfair_lock_lock(&lock)
+        let block = isSuppressing && isBlockingHitTest && bypassDepth == 0 && objPtr == barPtr
+        let orig = lookupOrigIMP(for: objPtr)?.hitTest
+        os_unfair_lock_unlock(&lock)
+        if block {
+            return nil
+        }
+        return orig?(objPtr, sel, point, eventPtr)
+    }
+}
+
+private let lkShieldSetAlphaC: LKSetCGFloatIMP = { objPtr, sel, requested in
+    LKShieldRawState.shared.handleSetAlpha(objPtr, sel, requested)
+}
+
+private let lkShieldSetHiddenC: LKSetBoolIMP = { objPtr, sel, requested in
+    LKShieldRawState.shared.handleSetHidden(objPtr, sel, requested)
+}
+
+private let lkShieldSetUserInteractionC: LKSetBoolIMP = { objPtr, sel, requested in
+    LKShieldRawState.shared.handleSetUserInteractionEnabled(objPtr, sel, requested)
+}
+
+private let lkShieldHitTestC: LKHitTestIMP = { objPtr, sel, point, eventPtr in
+    LKShieldRawState.shared.handleHitTest(objPtr, sel, point, eventPtr)
+}
+
+/// Targeted, single-class Objective-C runtime shield that permanently suppresses the dynamically
+/// bound host tab bar view (and optionally its center `+` publish control) while LuminaKit's
+/// Liquid Glass dock is active. Zero private Apple APIs, zero global `UIView` mutation, zero ARC hooks.
 @MainActor
 public final class LKHostTabBarSuppressor {
     public static let shared = LKHostTabBarSuppressor()
 
     public private(set) weak var suppressedBar: UIView?
+    public private(set) weak var suppressedCenterControl: UIControl?
     public private(set) var isSuppressing: Bool = false
     public private(set) var isBlockingHitTest: Bool = false
     public private(set) var isInAlignedTouchWindow: Bool = false
 
-    private var installedClasses: Set<ObjectIdentifier> = []
-    private var bypassDepth: Int = 0
     private var alignedWindowGeneration: Int = 0
-
-    // Latest values requested by the host (restored cleanly on rollback).
-    private var lastRequestedAlpha: CGFloat = 1.0
-    private var lastRequestedHidden: Bool = false
-    private var lastRequestedInteraction: Bool = true
     private var savedTransform: CGAffineTransform = .identity
+
+    private var savedCenterAlpha: CGFloat = 1.0
+    private var savedCenterHidden: Bool = false
+    private var savedCenterInteraction: Bool = true
 
     private init() {}
 
     public func suppress(_ bar: UIView, blockHitTest: Bool) {
         if suppressedBar === bar && isInAlignedTouchWindow && blockHitTest {
             // Do not cancel an in-flight aligned tap mid-press; the window auto-relocks on expiry.
+            keepCenterControlDisabled()
             return
         }
         if suppressedBar !== bar {
-            // Release any prior bar before binding a new one.
             if suppressedBar != nil {
                 restore()
             }
             suppressedBar = bar
-            lastRequestedAlpha = bar.alpha > 0.02 ? bar.alpha : 1.0
-            lastRequestedHidden = bar.isHidden
-            lastRequestedInteraction = bar.isUserInteractionEnabled
             savedTransform = bar.transform
+            LKShieldRawState.shared.seedRequested(
+                alpha: bar.alpha > 0.02 ? bar.alpha : 1.0,
+                hidden: bar.isHidden,
+                interaction: bar.isUserInteractionEnabled
+            )
         }
 
         installShieldIfNeeded(on: type(of: bar))
         isSuppressing = true
         isBlockingHitTest = blockHitTest
+        let barPtr = UnsafeRawPointer(Unmanaged.passUnretained(bar).toOpaque())
+        LKShieldRawState.shared.setActive(barPtr: barPtr, suppressing: true, blockingHitTest: blockHitTest)
 
         let targetAlpha: CGFloat = blockHitTest ? 0.0 : LKTabBarAlignmentMath.invisibleTouchAliveAlpha
         let targetHidden: Bool = blockHitTest
@@ -82,11 +254,48 @@ public final class LKHostTabBarSuppressor {
             bar.isHidden = targetHidden
             bar.isUserInteractionEnabled = targetInteraction
         }
+        keepCenterControlDisabled()
     }
 
-    /// Briefly unlocks the bound host bar at `alpha = 0.011` solely for a single coordinate-aligned
-    /// hardware tap on one of our 4 capsule slots, then automatically relocks (`a=0, hid=1, ue=0, blk=1`).
-    public func beginAlignedTouchWindow(for bar: UIView, duration: TimeInterval = 0.55, onExpire: @escaping @MainActor () -> Void) {
+    /// Registers a center publish/camera `UIControl` (such as Douyin's `+` button sitting between
+    /// `朋友` and `消息`) so it stays permanently hidden and unclickable EVEN during brief aligned-touch
+    /// windows for the 4 core tabs.
+    public func registerCenterControlToSuppress(_ control: UIControl?) {
+        if suppressedCenterControl === control {
+            keepCenterControlDisabled()
+            return
+        }
+        restoreCenterControl()
+        guard let control else { return }
+        suppressedCenterControl = control
+        savedCenterAlpha = control.alpha > 0.02 ? control.alpha : 1.0
+        savedCenterHidden = control.isHidden
+        savedCenterInteraction = control.isUserInteractionEnabled
+        keepCenterControlDisabled()
+    }
+
+    private func keepCenterControlDisabled() {
+        guard isSuppressing, let control = suppressedCenterControl else { return }
+        control.alpha = 0.0
+        control.isHidden = true
+        control.isUserInteractionEnabled = false
+    }
+
+    private func restoreCenterControl() {
+        guard let control = suppressedCenterControl else { return }
+        control.alpha = savedCenterAlpha
+        control.isHidden = savedCenterHidden
+        control.isUserInteractionEnabled = savedCenterInteraction
+        suppressedCenterControl = nil
+    }
+
+    /// Briefly unlocks the bound host bar at `alpha = 0.012` solely for a single coordinate-aligned
+    /// hardware tap on one of our 4 capsule slots, keeping the center `+` button permanently disabled.
+    public func beginAlignedTouchWindow(
+        for bar: UIView,
+        duration: TimeInterval = 0.55,
+        onExpire: @escaping @MainActor () -> Void
+    ) {
         if suppressedBar !== bar {
             suppress(bar, blockHitTest: true)
         }
@@ -95,6 +304,10 @@ public final class LKHostTabBarSuppressor {
         isInAlignedTouchWindow = true
         isBlockingHitTest = false
 
+        let barPtr = UnsafeRawPointer(Unmanaged.passUnretained(bar).toOpaque())
+        LKShieldRawState.shared.setActive(barPtr: barPtr, suppressing: true, blockingHitTest: false)
+
+        keepCenterControlDisabled()
         withProgrammaticBypass {
             bar.alpha = LKTabBarAlignmentMath.invisibleTouchAliveAlpha
             bar.isHidden = false
@@ -111,27 +324,38 @@ public final class LKHostTabBarSuppressor {
     public func endAlignedTouchWindow() {
         alignedWindowGeneration += 1
         isInAlignedTouchWindow = false
-        guard isSuppressing, let bar = suppressedBar else { return }
+        guard isSuppressing, let bar = suppressedBar else {
+            LKShieldRawState.shared.setActive(barPtr: nil, suppressing: false, blockingHitTest: false)
+            return
+        }
         isBlockingHitTest = true
+        let barPtr = UnsafeRawPointer(Unmanaged.passUnretained(bar).toOpaque())
+        LKShieldRawState.shared.setActive(barPtr: barPtr, suppressing: true, blockingHitTest: true)
         withProgrammaticBypass {
             bar.alpha = 0.0
             bar.isHidden = true
             bar.isUserInteractionEnabled = false
             bar.transform = savedTransform
         }
+        keepCenterControlDisabled()
     }
 
     public func restore() {
         alignedWindowGeneration += 1
         isInAlignedTouchWindow = false
+        let req = LKShieldRawState.shared.snapshotRequested()
+        LKShieldRawState.shared.setActive(barPtr: nil, suppressing: false, blockingHitTest: false)
+
+        restoreCenterControl()
+
         guard let bar = suppressedBar else {
             isSuppressing = false
             isBlockingHitTest = false
             return
         }
-        let restoreAlpha = lastRequestedAlpha > 0.02 ? lastRequestedAlpha : 1.0
-        let restoreHidden = lastRequestedHidden
-        let restoreInteraction = lastRequestedInteraction
+        let restoreAlpha = req.alpha > 0.02 ? req.alpha : 1.0
+        let restoreHidden = req.hidden
+        let restoreInteraction = req.interaction
         let restoreTransform = savedTransform
 
         isSuppressing = false
@@ -147,14 +371,22 @@ public final class LKHostTabBarSuppressor {
     }
 
     public func withProgrammaticBypass<R>(_ body: () -> R) -> R {
-        bypassDepth += 1
-        defer { bypassDepth = max(0, bypassDepth - 1) }
+        LKShieldRawState.shared.enterBypass()
+        defer { LKShieldRawState.shared.leaveBypass() }
         return body()
     }
 
     /// Re-enforces suppression directly if the host mutated its layer or replaced state externally.
     public func reinforceIfNeeded() {
-        guard isSuppressing, !isInAlignedTouchWindow, let bar = suppressedBar else { return }
+        guard isSuppressing, !isInAlignedTouchWindow else { return }
+        guard let bar = suppressedBar else {
+            // Host bar was deallocated; clear raw pointer immediately to avoid stale address reuse.
+            isSuppressing = false
+            isBlockingHitTest = false
+            LKShieldRawState.shared.setActive(barPtr: nil, suppressing: false, blockingHitTest: false)
+            return
+        }
+        keepCenterControlDisabled()
         let targetAlpha: CGFloat = isBlockingHitTest ? 0.0 : LKTabBarAlignmentMath.invisibleTouchAliveAlpha
         let targetHidden: Bool = isBlockingHitTest
         let targetInteraction: Bool = !isBlockingHitTest
@@ -167,153 +399,53 @@ public final class LKHostTabBarSuppressor {
         }
     }
 
-    // MARK: - Runtime Interception Hooks (Main Thread Only)
-
-    fileprivate func interceptAlpha(_ requested: CGFloat, for view: UIView) -> CGFloat? {
-        guard isSuppressing, bypassDepth == 0, view === suppressedBar else {
-            return nil
-        }
-        if requested > 0.02 {
-            lastRequestedAlpha = requested
-        }
-        return isBlockingHitTest ? 0.0 : LKTabBarAlignmentMath.invisibleTouchAliveAlpha
-    }
-
-    fileprivate func interceptHidden(_ requested: Bool, for view: UIView) -> Bool? {
-        guard isSuppressing, bypassDepth == 0, view === suppressedBar else {
-            return nil
-        }
-        lastRequestedHidden = requested
-        return isBlockingHitTest
-    }
-
-    fileprivate func interceptUserInteractionEnabled(_ requested: Bool, for view: UIView) -> Bool? {
-        guard isSuppressing, bypassDepth == 0, view === suppressedBar else {
-            return nil
-        }
-        lastRequestedInteraction = requested
-        return !isBlockingHitTest
-    }
-
-    fileprivate func shouldBlockHitTest(on view: UIView) -> Bool {
-        guard isSuppressing, isBlockingHitTest, bypassDepth == 0, view === suppressedBar else {
-            return false
-        }
-        return true
-    }
-
-    // MARK: - Single-Class Guarded Method Installation
+    // MARK: - Single-Class Pure C-IMP Installation
 
     private func installShieldIfNeeded(on barClass: AnyClass) {
-        let key = ObjectIdentifier(barClass)
-        guard !installedClasses.contains(key) else { return }
-        // Never mutate base UIView globally; only guard the concrete host bar subclass.
-        guard barClass !== UIView.self else { return }
-        installedClasses.insert(key)
+        let key = UInt(bitPattern: ObjectIdentifier(barClass))
+        guard barClass !== UIView.self, !LKShieldRawState.shared.hasInstalled(classKey: key) else {
+            return
+        }
 
-        installSetAlpha(on: barClass)
-        installSetHidden(on: barClass)
-        installSetUserInteractionEnabled(on: barClass)
-        installHitTest(on: barClass)
-    }
+        var orig = LKClassOrigIMPs()
 
-    private func installSetAlpha(on barClass: AnyClass) {
-        let sel = #selector(setter: UIView.alpha)
-        guard let method = class_getInstanceMethod(barClass, sel),
-              let encoding = method_getTypeEncoding(method) else { return }
-        typealias SetCGFloatIMP = @convention(c) (AnyObject, Selector, CGFloat) -> Void
-        let orig = unsafeBitCast(method_getImplementation(method), to: SetCGFloatIMP.self)
-
-        let block: @convention(block) (UIView, CGFloat) -> Void = { view, requested in
-            if Thread.isMainThread {
-                let forced = MainActor.assumeIsolated {
-                    LKHostTabBarSuppressor.shared.interceptAlpha(requested, for: view)
-                }
-                if let forced {
-                    orig(view, sel, forced)
-                    return
-                }
+        let alphaSel = #selector(setter: UIView.alpha)
+        if let m = class_getInstanceMethod(barClass, alphaSel), let enc = method_getTypeEncoding(m) {
+            orig.setAlpha = unsafeBitCast(method_getImplementation(m), to: LKSetCGFloatIMP.self)
+            let newIMP = unsafeBitCast(lkShieldSetAlphaC, to: IMP.self)
+            if !class_addMethod(barClass, alphaSel, newIMP, enc) {
+                method_setImplementation(m, newIMP)
             }
-            orig(view, sel, requested)
         }
-        let newIMP = imp_implementationWithBlock(block as Any)
-        if !class_addMethod(barClass, sel, newIMP, encoding) {
-            method_setImplementation(method, newIMP)
-        }
-    }
 
-    private func installSetHidden(on barClass: AnyClass) {
-        let sel = #selector(setter: UIView.isHidden)
-        guard let method = class_getInstanceMethod(barClass, sel),
-              let encoding = method_getTypeEncoding(method) else { return }
-        typealias SetBoolIMP = @convention(c) (AnyObject, Selector, Bool) -> Void
-        let orig = unsafeBitCast(method_getImplementation(method), to: SetBoolIMP.self)
-
-        let block: @convention(block) (UIView, Bool) -> Void = { view, requested in
-            if Thread.isMainThread {
-                let forced = MainActor.assumeIsolated {
-                    LKHostTabBarSuppressor.shared.interceptHidden(requested, for: view)
-                }
-                if let forced {
-                    orig(view, sel, forced)
-                    return
-                }
+        let hiddenSel = #selector(setter: UIView.isHidden)
+        if let m = class_getInstanceMethod(barClass, hiddenSel), let enc = method_getTypeEncoding(m) {
+            orig.setHidden = unsafeBitCast(method_getImplementation(m), to: LKSetBoolIMP.self)
+            let newIMP = unsafeBitCast(lkShieldSetHiddenC, to: IMP.self)
+            if !class_addMethod(barClass, hiddenSel, newIMP, enc) {
+                method_setImplementation(m, newIMP)
             }
-            orig(view, sel, requested)
         }
-        let newIMP = imp_implementationWithBlock(block as Any)
-        if !class_addMethod(barClass, sel, newIMP, encoding) {
-            method_setImplementation(method, newIMP)
-        }
-    }
 
-    private func installSetUserInteractionEnabled(on barClass: AnyClass) {
-        let sel = #selector(setter: UIView.isUserInteractionEnabled)
-        guard let method = class_getInstanceMethod(barClass, sel),
-              let encoding = method_getTypeEncoding(method) else { return }
-        typealias SetBoolIMP = @convention(c) (AnyObject, Selector, Bool) -> Void
-        let orig = unsafeBitCast(method_getImplementation(method), to: SetBoolIMP.self)
-
-        let block: @convention(block) (UIView, Bool) -> Void = { view, requested in
-            if Thread.isMainThread {
-                let forced = MainActor.assumeIsolated {
-                    LKHostTabBarSuppressor.shared.interceptUserInteractionEnabled(requested, for: view)
-                }
-                if let forced {
-                    orig(view, sel, forced)
-                    return
-                }
+        let ueSel = #selector(setter: UIView.isUserInteractionEnabled)
+        if let m = class_getInstanceMethod(barClass, ueSel), let enc = method_getTypeEncoding(m) {
+            orig.setUserInteractionEnabled = unsafeBitCast(method_getImplementation(m), to: LKSetBoolIMP.self)
+            let newIMP = unsafeBitCast(lkShieldSetUserInteractionC, to: IMP.self)
+            if !class_addMethod(barClass, ueSel, newIMP, enc) {
+                method_setImplementation(m, newIMP)
             }
-            orig(view, sel, requested)
         }
-        let newIMP = imp_implementationWithBlock(block as Any)
-        if !class_addMethod(barClass, sel, newIMP, encoding) {
-            method_setImplementation(method, newIMP)
-        }
-    }
 
-    private func installHitTest(on barClass: AnyClass) {
-        let sel = #selector(UIView.hitTest(_:with:))
-        guard let method = class_getInstanceMethod(barClass, sel),
-              let encoding = method_getTypeEncoding(method) else { return }
-        typealias HitTestIMP = @convention(c) (AnyObject, Selector, CGPoint, UIEvent?) -> UIView?
-        let orig = unsafeBitCast(method_getImplementation(method), to: HitTestIMP.self)
-
-        let block: @convention(block) (UIView, CGPoint, UIEvent?) -> UIView? = { view, point, event in
-            if Thread.isMainThread {
-                let blocked = MainActor.assumeIsolated {
-                    LKHostTabBarSuppressor.shared.shouldBlockHitTest(on: view)
-                }
-                if blocked {
-                    return nil
-                }
+        let hitSel = #selector(UIView.hitTest(_:with:))
+        if let m = class_getInstanceMethod(barClass, hitSel), let enc = method_getTypeEncoding(m) {
+            orig.hitTest = unsafeBitCast(method_getImplementation(m), to: LKHitTestIMP.self)
+            let newIMP = unsafeBitCast(lkShieldHitTestC, to: IMP.self)
+            if !class_addMethod(barClass, hitSel, newIMP, enc) {
+                method_setImplementation(m, newIMP)
             }
-            return orig(view, sel, point, event)
         }
-        let newIMP = imp_implementationWithBlock(block as Any)
-        if !class_addMethod(barClass, sel, newIMP, encoding) {
-            method_setImplementation(method, newIMP)
-        }
+
+        LKShieldRawState.shared.registerOrigIMPs(classKey: key, orig)
     }
 }
 #endif

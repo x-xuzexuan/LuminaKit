@@ -218,11 +218,15 @@ public final class LKHostTabBarAdapter {
             let friendsBadge = extractTabBadge(in: match.bindings[.friends])
             let messagesBadge = extractTabBadge(in: match.bindings[.messages])
 
+            let centerPlusControl = findCenterPublishControl(in: match.container, bindings: match.bindings)
+            LKHostTabBarSuppressor.shared.registerCenterControlToSuppress(centerPlusControl)
+
             let barFrame = untransformedFrame(of: match.container, in: window)
             let ancestorInfo = ancestorInteractionSummary(from: match.container, upTo: window)
             let sup = LKHostTabBarSuppressor.shared
             let totalCtrls = countAllActionableControls(in: match.container)
-            let header = "bar=\(shortClassName(match.container))(y=\(Int(barFrame.minY)),h=\(Int(barFrame.height)),a=\(String(format: "%.3f", match.container.alpha)),hid=\(match.container.isHidden ? 1 : 0),ue=\(match.container.isUserInteractionEnabled ? 1 : 0),ancOK=\(ancestorInfo ? 1 : 0),sup=\(sup.isSuppressing ? 1 : 0)/blk=\(sup.isBlockingHitTest ? 1 : 0),ctrls=\(totalCtrls))"
+            let plusTag = centerPlusControl != nil ? "1" : "0"
+            let header = "bar=\(shortClassName(match.container))(y=\(Int(barFrame.minY)),h=\(Int(barFrame.height)),a=\(String(format: "%.3f", match.container.alpha)),hid=\(match.container.isHidden ? 1 : 0),ue=\(match.container.isUserInteractionEnabled ? 1 : 0),ancOK=\(ancestorInfo ? 1 : 0),sup=\(sup.isSuppressing ? 1 : 0)/blk=\(sup.isBlockingHitTest ? 1 : 0),ctrls=\(totalCtrls),plusBlk=\(plusTag))"
             let detailsParts = LKHostTabKind.allCases.compactMap { kind -> String? in
                 guard let b = match.bindings[kind] else { return nil }
                 return "\(kind.displayTitle):\(b.diagnosticTag)"
@@ -339,19 +343,38 @@ public final class LKHostTabBarAdapter {
             self?.resetContainerAlignmentImmediately()
         }
 
+        var usedDelta = CGPoint.zero
         let alignedHit = LKHostTabBarSuppressor.shared.withProgrammaticBypass { () -> UIView? in
             container.alpha = LKTabBarAlignmentMath.invisibleTouchAliveAlpha
             container.isHidden = false
             container.isUserInteractionEnabled = true
 
-            // Reset any previous alignment transform before computing exact untransformed delta.
+            // Reset any previous alignment transform and freshly sample label center so cold-start
+            // layout adjustments never shift the wrong slot (e.g. center `+` Camera) under the finger.
             container.transform = savedContainerTransform
-            let slotCenterInWindow = container.convert(binding.slotCenterInContainer, to: window)
+            let freshSlotCenter: CGPoint
+            if let lbl = binding.labelView, lbl.window != nil {
+                freshSlotCenter = lbl.convert(CGPoint(x: lbl.bounds.midX, y: lbl.bounds.midY), to: container)
+            } else {
+                freshSlotCenter = binding.slotCenterInContainer
+            }
+            let slotCenterInWindow = container.convert(freshSlotCenter, to: window)
             let delta = LKTabBarAlignmentMath.translationDelta(fromHostSlotCenter: slotCenterInWindow, toTouchPoint: windowPoint)
+            usedDelta = delta
             container.transform = savedContainerTransform.translatedBy(x: delta.x, y: delta.y)
 
             let pointInContainer = container.convert(windowPoint, from: window)
-            return container.hitTest(pointInContainer, with: event) ?? binding.rawTouchTarget
+            let candidate = container.hitTest(pointInContainer, with: event)
+            // Hard guard: never route a core tab tap onto the suppressed center `+` button or stray UIControl.
+            if let suppressedPlus = LKHostTabBarSuppressor.shared.suppressedCenterControl,
+               let candidate,
+               (candidate === suppressedPlus || candidate.isDescendant(of: suppressedPlus)) {
+                return binding.rawTouchTarget
+            }
+            if binding.controlTarget == nil, let ctrl = candidate as? UIControl, ctrl !== binding.rawTouchTarget {
+                return binding.rawTouchTarget
+            }
+            return candidate ?? binding.rawTouchTarget
         }
 
         lastRedirectTimestamp = ts
@@ -359,7 +382,7 @@ public final class LKHostTabBarAdapter {
         lastRedirectView = alignedHit
         inferredCustomSelectedTab = kind
         snapshot.selectedTab = kind
-        recordActionDiagnostic("redirect:\(kind.displayTitle) -> \(alignedHit.map { shortClassName($0) } ?? "nil")")
+        recordActionDiagnostic("redirect:\(kind.displayTitle) -> \(alignedHit.map { shortClassName($0) } ?? "nil")(dx=\(Int(usedDelta.x)),dy=\(Int(usedDelta.y)))")
 
         return alignedHit
     }
@@ -770,6 +793,41 @@ public final class LKHostTabBarAdapter {
         }
         scan(container, depth: 0)
         return best?.control
+    }
+
+    private func findCenterPublishControl(
+        in container: UIView,
+        bindings: [LKHostTabKind: CustomTabBinding]
+    ) -> UIControl? {
+        guard let friendsX = bindings[.friends]?.slotCenterInContainer.x,
+              let messagesX = bindings[.messages]?.slotCenterInContainer.x else {
+            return nil
+        }
+        var found: UIControl?
+        let prevTransform = container.transform
+        container.transform = savedContainerTransform
+        defer { container.transform = prevTransform }
+
+        func scan(_ view: UIView, depth: Int) {
+            guard found == nil, depth < 5 else { return }
+            if let ctrl = view as? UIControl {
+                let frame = ctrl.convert(ctrl.bounds, to: container)
+                if frame.width >= 24 && frame.width <= container.bounds.width * 0.32 &&
+                    LKCenterControlFilter.isStrictlyBetweenFriendsAndMessages(
+                        controlMidX: frame.midX,
+                        friendsCenterX: friendsX,
+                        messagesCenterX: messagesX
+                    ) {
+                    found = ctrl
+                    return
+                }
+            }
+            for sub in view.subviews {
+                scan(sub, depth: depth + 1)
+            }
+        }
+        scan(container, depth: 0)
+        return found
     }
 
     private func countAllActionableControls(in container: UIView) -> Int {

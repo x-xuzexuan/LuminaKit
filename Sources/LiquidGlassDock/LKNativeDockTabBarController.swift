@@ -33,6 +33,7 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
     private var searchTab: UISearchTab?
     private var selectedTabObservation: NSKeyValueObservation?
     private var isProgrammaticSync = false
+    private weak var lastProgrammaticTargetTab: UITab?
     private var currentShowLabels = true
     private var lastDispatchedKind: LKHostTabKind?
     private var lastDispatchedTimestamp: TimeInterval = -1
@@ -91,11 +92,15 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
             selectedTab = homeTab
         }
 
-        // Dual-path selection fallback: guarantees tab switches fire even if a detached
-        // UITabBarController misses `didSelectTab:previousTab:` on drag-scrub release.
+        // Dual-path selection fallback: check `lastProgrammaticTargetTab` so programmatic syncs
+        // never falsely emit `native:kvo(首页)` after `isProgrammaticSync` flips back synchronously.
         selectedTabObservation = observe(\.selectedTab, options: [.old, .new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.isProgrammaticSync, let current = self.selectedTab else { return }
+                if let expected = self.lastProgrammaticTargetTab, current === expected {
+                    return
+                }
+                self.lastProgrammaticTargetTab = nil
                 if let search = self.searchTab, current === search { return }
                 if let kind = self.tabToKind[ObjectIdentifier(current)] {
                     self.dispatchUserSelection(kind, source: "kvo")
@@ -122,6 +127,7 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
     public func setSelectedKind(_ kind: LKHostTabKind) {
         guard let target = kindTabs[kind], selectedTab !== target else { return }
         isProgrammaticSync = true
+        lastProgrammaticTargetTab = target
         selectedTab = target
         isProgrammaticSync = false
     }
@@ -161,8 +167,12 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
         didSelectTab selectedTab: UITab,
         previousTab: UITab?
     ) {
-        guard !isProgrammaticSync,
-              let kind = tabToKind[ObjectIdentifier(selectedTab)] else {
+        guard !isProgrammaticSync else { return }
+        if let expected = lastProgrammaticTargetTab, selectedTab === expected {
+            return
+        }
+        lastProgrammaticTargetTab = nil
+        guard let kind = tabToKind[ObjectIdentifier(selectedTab)] else {
             return
         }
         dispatchUserSelection(kind, source: "didSelectTab")
