@@ -5,6 +5,9 @@ import LuminaCore
 import LKGlassKit
 import CustomBackdrop
 import HostBridge
+#if ENABLE_RECALL_VAULT
+import LocalRecallVault
+#endif
 
 /// Unified LuminaKit Settings home screen matching the clean inset-grouped visual design:
 /// - Floating circular back button (`<`) at top-left
@@ -826,6 +829,11 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
     private var xTopOpacityLabel: UILabel?
     private var xClearBottomSlabSwitch: UISwitch?
     private var xRailBorderSwitch: UISwitch?
+    #if ENABLE_RECALL_VAULT
+    private var recallVaultEnabledSwitch: UISwitch?
+    private var recallRetentionSlider: UISlider?
+    private var recallRetentionLabel: UILabel?
+    #endif
 
     private let diagnosticLabel = UILabel()
     private var isSyncingUI = false
@@ -1154,6 +1162,39 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         body.addArrangedSubview(previewBtn)
 
         contentStack.addArrangedSubview(card)
+
+        #if ENABLE_RECALL_VAULT
+        let (rvCard, rvBody) = makeCard(
+            title: "本地防撤回保管箱（M7 · 默认关）",
+            subtitle: "仅存于本机沙箱并排除 iCloud 备份，绝不联网或上传；关闭或清空后立即停止并删除本地记录。"
+        )
+        let (rvRow, rvSw) = makeSwitchRow("启用本地防撤回记录（仅文本）") { [weak self] v in
+            self?.mutateConfig { $0.recallVaultEnabled = v }
+        }
+        recallVaultEnabledSwitch = rvSw
+        rvBody.addArrangedSubview(rvRow)
+
+        let (rdRow, rdSlider, rdLabel) = makeSliderRow(
+            title: "本地保留天数",
+            min: Float(RecallVaultSettings.minRetentionDays),
+            max: Float(RecallVaultSettings.maxRetentionDays)
+        ) { [weak self] val, commit in
+            guard let self else { return }
+            let days = Int(val.rounded())
+            self.recallRetentionLabel?.text = "\(days) 天"
+            if commit { self.mutateConfig { $0.recallVault.retentionDays = days } }
+        }
+        recallRetentionSlider = rdSlider
+        recallRetentionLabel = rdLabel
+        rvBody.addArrangedSubview(rdRow)
+
+        let clearRecallBtn = makeActionButton(title: "清空全部本地记录", symbolName: "trash", prominent: false) { [weak self] in
+            LKLocalRecallVault.shared.clearAll()
+            self?.syncAllUIFromState()
+        }
+        rvBody.addArrangedSubview(clearRecallBtn)
+        contentStack.addArrangedSubview(rvCard)
+        #endif
     }
 
     private func buildMessagesCanvasSection() {
@@ -1549,6 +1590,11 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         xTopOpacitySlider?.value = Float(cfg.xTimelineSkin.topScrimOpacity)
         xTopOpacityLabel?.text = String(format: "%.0f%%", cfg.xTimelineSkin.topScrimOpacity * 100)
         xClearBottomSlabSwitch?.isOn = cfg.xTimelineSkin.clearOpaqueBottomSlabs
+        #if ENABLE_RECALL_VAULT
+        recallVaultEnabledSwitch?.isOn = cfg.recallVaultEnabled
+        recallRetentionSlider?.value = Float(cfg.recallVault.retentionDays)
+        recallRetentionLabel?.text = "\(cfg.recallVault.retentionDays) 天"
+        #endif
 
         if LKGlobalGlassThemeController.shared.transparencyPercent != cfg.glassMaterial.transparencyPercent {
             LKGlobalGlassThemeController.shared.setTransparency(cfg.glassMaterial.transparency)

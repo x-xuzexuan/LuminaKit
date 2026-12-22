@@ -94,6 +94,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
     public var xTimelineSkinSummary: String
     public var chatRoomCanvasSummary: String
     public var dmBridgeSummary: String
+    public var recallVaultSummary: String
 
     public init(
         activeScope: SceneScope = .other,
@@ -112,7 +113,8 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         profileCanvasSummary: String = "",
         xTimelineSkinSummary: String = "",
         chatRoomCanvasSummary: String = "",
-        dmBridgeSummary: String = ""
+        dmBridgeSummary: String = "",
+        recallVaultSummary: String = ""
     ) {
         self.activeScope = activeScope
         self.topViewControllerClass = topViewControllerClass
@@ -131,6 +133,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         self.xTimelineSkinSummary = xTimelineSkinSummary
         self.chatRoomCanvasSummary = chatRoomCanvasSummary
         self.dmBridgeSummary = dmBridgeSummary
+        self.recallVaultSummary = recallVaultSummary
     }
 
     public func formattedReport() -> String {
@@ -142,6 +145,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         let xSkinLine = xTimelineSkinSummary.isEmpty ? "" : "\n首页 X 皮肤: \(xTimelineSkinSummary)"
         let chatLine = chatRoomCanvasSummary.isEmpty ? "" : "\n聊天页画布: \(chatRoomCanvasSummary)"
         let dmLine = dmBridgeSummary.isEmpty ? "" : "\n悬浮私信桥接: \(dmBridgeSummary)"
+        let recallLine = recallVaultSummary.isEmpty ? "" : "\n本地防撤回: \(recallVaultSummary)"
         return """
         LuminaKit \(LuminaVersion.semanticVersion) [\(LuminaVersion.milestoneTag)]
         生命周期桥接: \(isHostHookInstalled ? "已启用" : "未启用（沙箱/关闭）")
@@ -150,7 +154,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         顶层页面类: \(topViewControllerClass)
         底栏适配: \(tabBarAdapterSummary)
         识别标签: \(tabsDesc)（当前: \(activeTabDesc)）
-        绑定细节: \(tabBindingDetails)\(feedLine)\(messagesLine)\(profileLine)\(xSkinLine)\(chatLine)\(dmLine)
+        绑定细节: \(tabBindingDetails)\(feedLine)\(messagesLine)\(profileLine)\(xSkinLine)\(chatLine)\(dmLine)\(recallLine)
         最近操作: \(lastActionDiagnostic)
         动态未读数: 朋友=\(friendsUnreadCount), 消息=\(messagesUnreadCount)
         零音频约束: \(LuminaVersion.zeroAudioEnforced ? "已强制验证" : "异常")

@@ -10,7 +10,11 @@ import ProfileCanvas
 import XTimelineSkin
 import LiquidGlassDock
 import LuminaSettingsUI
+import FloatingDMNotification
 import ChatRoomCanvas
+#if ENABLE_RECALL_VAULT
+import LocalRecallVault
+#endif
 
 /// Top-level M2 host coordinator wiring `HostBridge`, `CustomBackdrop`, `LiquidGlassDock`,
 /// and `LuminaSettingsUI` inside a host app (e.g. Douyin) with instant zero-restart rollback.
@@ -25,6 +29,14 @@ public final class LKHostCoordinator {
     public let wallpaperStore: LKWallpaperStore
     public let backdropManager: LKBackdropManager
     private let lifecycle = LKHostLifecycleObserver.shared
+
+    public var recallBadgeProvider: any RecallBadgeProviding {
+        #if ENABLE_RECALL_VAULT
+        return LKLocalRecallVault.shared
+        #else
+        return DisabledRecallBadgeProvider()
+        #endif
+    }
 
     private let dockView = LKLiquidGlassDockView()
     private weak var mountedWindow: UIWindow?
@@ -92,6 +104,11 @@ public final class LKHostCoordinator {
         lifecycle.dmBridgeSummaryProvider = {
             LKHostDMBridge.shared.diagnosticSummary
         }
+        #if ENABLE_RECALL_VAULT
+        lifecycle.recallVaultSummaryProvider = {
+            LKLocalRecallVault.shared.diagnosticSummary
+        }
+        #endif
         LKHostSettingsEntryInjector.shared.onOpenSettings = { [weak self] hostSettingsVC in
             self?.openUnifiedSettings(from: hostSettingsVC)
         }
@@ -224,6 +241,9 @@ public final class LKHostCoordinator {
         // Instant zero-restart rollback when masterEnabled == false:
         // restore host tab bar, feed media frames/masks & all cleared backgrounds, keeping only the compact `功能` pill.
         if !config.masterEnabled {
+            #if ENABLE_RECALL_VAULT
+            LKLocalRecallVault.shared.setEnabled(false)
+            #endif
             LKHostDMBridge.shared.resetAll()
             LKChatRoomCanvasManager.shared.restoreAll()
             LKXTimelineSkinManager.shared.restoreAll()
@@ -326,6 +346,13 @@ public final class LKHostCoordinator {
             backdropLuminance: backdropDecision.effectiveZones.topChrome,
             messagesUnreadCount: tabSnapshot.messagesUnreadCount
         )
+
+        #if ENABLE_RECALL_VAULT
+        LKLocalRecallVault.shared.configure(
+            isEnabled: config.masterEnabled && config.recallVaultEnabled,
+            settings: config.recallVault
+        )
+        #endif
 
         guard let window else {
             return

@@ -51,6 +51,7 @@ public final class LKHostLifecycleObserver {
     public var xTimelineSkinSummaryProvider: (() -> String)?
     public var chatRoomCanvasSummaryProvider: (() -> String)?
     public var dmBridgeSummaryProvider: (() -> String)?
+    public var recallVaultSummaryProvider: (() -> String)?
 
     public private(set) var isInstalled: Bool = false
     public private(set) var activeViewController: UIViewController?
@@ -242,7 +243,8 @@ public final class LKHostLifecycleObserver {
             profileCanvasSummary: profileCanvasSummaryProvider?() ?? "",
             xTimelineSkinSummary: xTimelineSkinSummaryProvider?() ?? "",
             chatRoomCanvasSummary: chatRoomCanvasSummaryProvider?() ?? "",
-            dmBridgeSummary: dmBridgeSummaryProvider?() ?? ""
+            dmBridgeSummary: dmBridgeSummaryProvider?() ?? "",
+            recallVaultSummary: recallVaultSummaryProvider?() ?? ""
         )
 
         attachPrimaryScrollObserverIfAppropriate(for: leafVC, scope: scope)

@@ -3,6 +3,25 @@ import PackageDescription
 
 let enableRecallVault = false
 
+let luminaSettingsDependencies: [Target.Dependency] = enableRecallVault
+    ? ["LuminaCore", "LKGlassKit", "CustomBackdrop", "HostBridge", "LocalRecallVault"]
+    : ["LuminaCore", "LKGlassKit", "CustomBackdrop", "HostBridge"]
+
+let luminaKitDependencies: [Target.Dependency] = [
+    "LuminaEntryObjC",
+    "LuminaCore",
+    "LKGlassKit",
+    "HostBridge",
+    "CustomBackdrop",
+    "MessagesCanvas",
+    "ProfileCanvas",
+    "XTimelineSkin",
+    "LiquidGlassDock",
+    "LuminaSettingsUI",
+    "FloatingDMNotification",
+    "ChatRoomCanvas",
+] + (enableRecallVault ? ["LocalRecallVault"] : [])
+
 var packageTargets: [Target] = [
     .target(
         name: "LuminaEntryObjC",
@@ -50,7 +69,7 @@ var packageTargets: [Target] = [
     ),
     .target(
         name: "LuminaSettingsUI",
-        dependencies: ["LuminaCore", "LKGlassKit", "CustomBackdrop", "HostBridge"],
+        dependencies: luminaSettingsDependencies,
         path: "Sources/LuminaSettingsUI",
         swiftSettings: enableRecallVault ? [.define("ENABLE_RECALL_VAULT")] : []
     ),
@@ -65,21 +84,13 @@ var packageTargets: [Target] = [
         path: "Sources/ChatRoomCanvas"
     ),
     .target(
+        name: "LocalRecallVault",
+        dependencies: ["LuminaCore"],
+        path: "Sources/LocalRecallVault"
+    ),
+    .target(
         name: "LuminaKit",
-        dependencies: [
-            "LuminaEntryObjC",
-            "LuminaCore",
-            "LKGlassKit",
-            "HostBridge",
-            "CustomBackdrop",
-            "MessagesCanvas",
-            "ProfileCanvas",
-            "XTimelineSkin",
-            "LiquidGlassDock",
-            "LuminaSettingsUI",
-            "FloatingDMNotification",
-            "ChatRoomCanvas",
-        ],
+        dependencies: luminaKitDependencies,
         path: "Sources/LuminaKit",
         swiftSettings: enableRecallVault ? [.define("ENABLE_RECALL_VAULT")] : []
     ),
@@ -97,6 +108,7 @@ var packageTargets: [Target] = [
             "LuminaSettingsUI",
             "FloatingDMNotification",
             "ChatRoomCanvas",
+            "LocalRecallVault",
         ],
         path: "Tests/LuminaCoreTests"
     ),
@@ -157,6 +169,10 @@ let package = Package(
         .library(
             name: "ChatRoomCanvas",
             targets: ["ChatRoomCanvas"]
+        ),
+        .library(
+            name: "LocalRecallVault",
+            targets: ["LocalRecallVault"]
         ),
     ],
     targets: packageTargets

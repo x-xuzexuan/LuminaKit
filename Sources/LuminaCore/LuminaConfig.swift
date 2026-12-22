@@ -393,6 +393,38 @@ public struct XTimelineSkinSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// M7 local anti-recall vault retention settings.
+/// Strictly OFF by default (`LuminaConfig.recallVaultEnabled == false`) and compile-time removable.
+public struct RecallVaultSettings: Codable, Equatable, Sendable {
+    public static let minRetentionDays: Int = 1
+    public static let maxRetentionDays: Int = 90
+    public static let defaultRetentionDays: Int = 7
+
+    public static let minMaxEntries: Int = 50
+    public static let maxMaxEntries: Int = 2_000
+    public static let defaultMaxEntries: Int = 500
+
+    public var retentionDays: Int
+    public var maxEntries: Int
+
+    public static let `default` = RecallVaultSettings()
+
+    public init(
+        retentionDays: Int = RecallVaultSettings.defaultRetentionDays,
+        maxEntries: Int = RecallVaultSettings.defaultMaxEntries
+    ) {
+        self.retentionDays = retentionDays
+        self.maxEntries = maxEntries
+    }
+
+    public func clamped() -> RecallVaultSettings {
+        RecallVaultSettings(
+            retentionDays: min(max(retentionDays, Self.minRetentionDays), Self.maxRetentionDays),
+            maxEntries: min(max(maxEntries, Self.minMaxEntries), Self.maxMaxEntries)
+        )
+    }
+}
+
 public struct LuminaConfig: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     /// Global master switch for immediate, zero-restart rollback inside the host app.
@@ -418,6 +450,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
     public var messagesCanvas: MessagesCanvasSettings
     public var profileCanvas: ProfileCanvasSettings
     public var xTimelineSkin: XTimelineSkinSettings
+    public var recallVault: RecallVaultSettings
     public var dmNotification: DMNotificationSettings
 
     public static let `default` = LuminaConfig()
@@ -444,6 +477,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         case messagesCanvas
         case profileCanvas
         case xTimelineSkin
+        case recallVault
         case dmNotification
     }
 
@@ -469,6 +503,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         messagesCanvas: MessagesCanvasSettings = .default,
         profileCanvas: ProfileCanvasSettings = .default,
         xTimelineSkin: XTimelineSkinSettings = .default,
+        recallVault: RecallVaultSettings = .default,
         dmNotification: DMNotificationSettings = .default
     ) {
         self.schemaVersion = schemaVersion
@@ -492,6 +527,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.messagesCanvas = messagesCanvas
         self.profileCanvas = profileCanvas
         self.xTimelineSkin = xTimelineSkin
+        self.recallVault = recallVault
         self.dmNotification = dmNotification
     }
 
@@ -518,6 +554,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.messagesCanvas = try c.decodeIfPresent(MessagesCanvasSettings.self, forKey: .messagesCanvas) ?? .default
         self.profileCanvas = try c.decodeIfPresent(ProfileCanvasSettings.self, forKey: .profileCanvas) ?? .default
         self.xTimelineSkin = try c.decodeIfPresent(XTimelineSkinSettings.self, forKey: .xTimelineSkin) ?? .default
+        self.recallVault = try c.decodeIfPresent(RecallVaultSettings.self, forKey: .recallVault) ?? .default
         self.dmNotification = try c.decodeIfPresent(DMNotificationSettings.self, forKey: .dmNotification) ?? .default
     }
 
@@ -528,6 +565,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         copy.messagesCanvas = messagesCanvas.clamped()
         copy.profileCanvas = profileCanvas.clamped()
         copy.xTimelineSkin = xTimelineSkin.clamped()
+        copy.recallVault = recallVault.clamped()
         copy.dmNotification = dmNotification.clamped()
         return copy
     }
