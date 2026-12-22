@@ -6,6 +6,7 @@ import LKGlassKit
 import HostBridge
 import CustomBackdrop
 import MessagesCanvas
+import ProfileCanvas
 import LiquidGlassDock
 import LuminaSettingsUI
 import ChatRoomCanvas
@@ -77,6 +78,9 @@ public final class LKHostCoordinator {
         let hooked = lifecycle.installIfAllowed()
         lifecycle.messagesCanvasSummaryProvider = {
             LKMessagesCanvasManager.shared.diagnosticSummary
+        }
+        lifecycle.profileCanvasSummaryProvider = {
+            LKProfileCanvasManager.shared.diagnosticSummary
         }
         lifecycle.chatRoomCanvasSummaryProvider = {
             LKChatRoomCanvasManager.shared.diagnosticSummary
@@ -218,6 +222,7 @@ public final class LKHostCoordinator {
         if !config.masterEnabled {
             LKHostDMBridge.shared.resetAll()
             LKChatRoomCanvasManager.shared.restoreAll()
+            LKProfileCanvasManager.shared.restoreAll()
             LKMessagesCanvasManager.shared.restoreAll()
             LKHostFeedPresentationController.shared.setEnabled(false, window: window)
             backdropManager.detachAndRestore()
@@ -272,6 +277,16 @@ public final class LKHostCoordinator {
         )
 
         LKMessagesCanvasManager.shared.sync(
+            config: config,
+            scope: scope,
+            targetViewController: leafVC,
+            window: window,
+            appearance: resolvedAppearance,
+            middlePolarity: backdropDecision.zonePolarity.middleContent,
+            hasWallpaper: backdropDecision.shouldDisplayBackdrop
+        )
+
+        LKProfileCanvasManager.shared.sync(
             config: config,
             scope: scope,
             targetViewController: leafVC,

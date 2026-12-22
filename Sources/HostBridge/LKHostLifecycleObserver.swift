@@ -47,6 +47,7 @@ public final class LKHostLifecycleObserver {
     public var onSceneChanged: ((SceneScope, UIViewController?, UIWindow?, LKHostTabBarSnapshot) -> Void)?
     public var onScrollDirectionChanged: ((Bool) -> Void)?
     public var messagesCanvasSummaryProvider: (() -> String)?
+    public var profileCanvasSummaryProvider: (() -> String)?
     public var chatRoomCanvasSummaryProvider: (() -> String)?
     public var dmBridgeSummaryProvider: (() -> String)?
 
@@ -237,6 +238,7 @@ public final class LKHostLifecycleObserver {
             lastActionDiagnostic: tabBarAdapter.lastActionDiagnostic,
             feedPresentationSummary: LKHostFeedPresentationController.shared.diagnosticSummary,
             messagesCanvasSummary: messagesCanvasSummaryProvider?() ?? "",
+            profileCanvasSummary: profileCanvasSummaryProvider?() ?? "",
             chatRoomCanvasSummary: chatRoomCanvasSummaryProvider?() ?? "",
             dmBridgeSummary: dmBridgeSummaryProvider?() ?? ""
         )

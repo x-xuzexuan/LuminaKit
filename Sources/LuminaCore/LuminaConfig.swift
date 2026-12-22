@@ -268,6 +268,66 @@ public struct MessagesCanvasSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// M5 Profile page (`ProfileCanvas`) appearance settings with strict self/other isolation.
+/// Strictly zero-audio and fully reversible at runtime without restart.
+public struct ProfileCanvasSettings: Codable, Equatable, Sendable {
+    public static let minCornerRadius: Double = 12.0
+    public static let maxCornerRadius: Double = 32.0
+    public static let defaultCornerRadius: Double = 24.0
+
+    public static let minHorizontalInset: Double = 0.0
+    public static let maxHorizontalInset: Double = 20.0
+    public static let defaultHorizontalInset: Double = 12.0
+
+    /// Allow gentle adaptive translucent glass & wallpaper reveal on Others' Profile (`.profileOther`).
+    /// Never wraps cards or touches author action buttons (`关注`/`私信`) or media grids.
+    public var otherProfileGlassEnabled: Bool
+    /// Render a subtle Liquid Glass card behind the Self Profile info block (`.profileSelf` only).
+    public var glassHeaderCardEnabled: Bool
+    /// Make opaque top navigation chrome transparent over the custom wallpaper.
+    public var transparentizeHeader: Bool
+    /// Make the horizontal `作品 / 喜欢` tab strip transparent over the custom wallpaper (`.profileSelf` only).
+    public var transparentizeTabStrip: Bool
+    /// Outer corner radius (pt) for Self Profile glass header card (clamped to `12...32`).
+    public var headerCornerRadius: Double
+    /// Horizontal inset (pt) for Self Profile glass header card (clamped to `0...20`).
+    public var headerHorizontalInset: Double
+    /// Subtle specular hairline outline around the Self Profile glass header card.
+    public var showHairlineBorder: Bool
+
+    public static let `default` = ProfileCanvasSettings()
+
+    public init(
+        otherProfileGlassEnabled: Bool = true,
+        glassHeaderCardEnabled: Bool = true,
+        transparentizeHeader: Bool = true,
+        transparentizeTabStrip: Bool = true,
+        headerCornerRadius: Double = ProfileCanvasSettings.defaultCornerRadius,
+        headerHorizontalInset: Double = ProfileCanvasSettings.defaultHorizontalInset,
+        showHairlineBorder: Bool = true
+    ) {
+        self.otherProfileGlassEnabled = otherProfileGlassEnabled
+        self.glassHeaderCardEnabled = glassHeaderCardEnabled
+        self.transparentizeHeader = transparentizeHeader
+        self.transparentizeTabStrip = transparentizeTabStrip
+        self.headerCornerRadius = headerCornerRadius
+        self.headerHorizontalInset = headerHorizontalInset
+        self.showHairlineBorder = showHairlineBorder
+    }
+
+    public func clamped() -> ProfileCanvasSettings {
+        ProfileCanvasSettings(
+            otherProfileGlassEnabled: otherProfileGlassEnabled,
+            glassHeaderCardEnabled: glassHeaderCardEnabled,
+            transparentizeHeader: transparentizeHeader,
+            transparentizeTabStrip: transparentizeTabStrip,
+            headerCornerRadius: min(max(headerCornerRadius, Self.minCornerRadius), Self.maxCornerRadius),
+            headerHorizontalInset: min(max(headerHorizontalInset, Self.minHorizontalInset), Self.maxHorizontalInset),
+            showHairlineBorder: showHairlineBorder
+        )
+    }
+}
+
 public struct LuminaConfig: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     /// Global master switch for immediate, zero-restart rollback inside the host app.
@@ -291,6 +351,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
     public var glassMaterial: GlobalGlassMaterialSettings
     public var backdrop: BackdropScopeSettings
     public var messagesCanvas: MessagesCanvasSettings
+    public var profileCanvas: ProfileCanvasSettings
     public var dmNotification: DMNotificationSettings
 
     public static let `default` = LuminaConfig()
@@ -315,6 +376,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         case glassMaterial
         case backdrop
         case messagesCanvas
+        case profileCanvas
         case dmNotification
     }
 
@@ -338,6 +400,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         glassMaterial: GlobalGlassMaterialSettings = .default,
         backdrop: BackdropScopeSettings = .default,
         messagesCanvas: MessagesCanvasSettings = .default,
+        profileCanvas: ProfileCanvasSettings = .default,
         dmNotification: DMNotificationSettings = .default
     ) {
         self.schemaVersion = schemaVersion
@@ -359,6 +422,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.glassMaterial = glassMaterial
         self.backdrop = backdrop
         self.messagesCanvas = messagesCanvas
+        self.profileCanvas = profileCanvas
         self.dmNotification = dmNotification
     }
 
@@ -383,6 +447,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.glassMaterial = try c.decodeIfPresent(GlobalGlassMaterialSettings.self, forKey: .glassMaterial) ?? .default
         self.backdrop = try c.decodeIfPresent(BackdropScopeSettings.self, forKey: .backdrop) ?? .default
         self.messagesCanvas = try c.decodeIfPresent(MessagesCanvasSettings.self, forKey: .messagesCanvas) ?? .default
+        self.profileCanvas = try c.decodeIfPresent(ProfileCanvasSettings.self, forKey: .profileCanvas) ?? .default
         self.dmNotification = try c.decodeIfPresent(DMNotificationSettings.self, forKey: .dmNotification) ?? .default
     }
 
@@ -391,6 +456,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         copy.glassMaterial = glassMaterial.clamped()
         copy.backdrop = backdrop.clamped()
         copy.messagesCanvas = messagesCanvas.clamped()
+        copy.profileCanvas = profileCanvas.clamped()
         copy.dmNotification = dmNotification.clamped()
         return copy
     }

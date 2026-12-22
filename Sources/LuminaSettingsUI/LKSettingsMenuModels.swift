@@ -113,9 +113,8 @@ public enum LKSettingsMenuCatalog {
             sectionTitle: "视觉与美化",
             title: "主页与朋友精简",
             symbolName: "person.crop.circle",
-            badgeText: "暂未开放",
-            isAvailable: false,
-            searchKeywords: ["主页", "朋友", "精简", "profile", "m5"]
+            isAvailable: true,
+            searchKeywords: ["主页", "个人主页", "他人主页", "朋友", "精简", "卡片", "玻璃", "profile", "m5"]
         ),
         LKSettingsMenuItem(
             id: .diagnosticsAndReset,

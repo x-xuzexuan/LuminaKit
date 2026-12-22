@@ -519,6 +519,8 @@ public final class LuminaSettingsViewController: UIViewController, UISheetPresen
             return config.dmNotification.enabled ? "已开启" : "已关闭"
         case .messagesCanvas:
             return config.messagesCanvasEnabled ? "已开启" : "已关闭"
+        case .profileAndFriends:
+            return config.profileCanvasEnabled ? "已开启" : "已关闭"
         case .diagnosticsAndReset:
             return LKSettingsEntryFormatting.shortVersionBadge(from: LuminaVersion.semanticVersion)
         default:
@@ -798,6 +800,17 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
     private var messagesHeaderSwitch: UISwitch?
     private var messagesSeparatorSwitch: UISwitch?
 
+    private var profileEnabledSwitch: UISwitch?
+    private var profileOtherGlassSwitch: UISwitch?
+    private var profileHeaderCardSwitch: UISwitch?
+    private var profileRadiusSlider: UISlider?
+    private var profileRadiusLabel: UILabel?
+    private var profileInsetSlider: UISlider?
+    private var profileInsetLabel: UILabel?
+    private var profileBorderSwitch: UISwitch?
+    private var profileHeaderChromeSwitch: UISwitch?
+    private var profileTabStripSwitch: UISwitch?
+
     private let diagnosticLabel = UILabel()
     private var isSyncingUI = false
 
@@ -930,6 +943,8 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
             buildDMSection()
         case .messagesCanvas:
             buildMessagesCanvasSection()
+        case .profileAndFriends:
+            buildProfileCanvasSection()
         case .diagnosticsAndReset:
             buildDiagnosticsSection()
         default:
@@ -1179,6 +1194,66 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         contentStack.addArrangedSubview(card)
     }
 
+    private func buildProfileCanvasSection() {
+        let (card, body) = makeCard(
+            title: "个人主页 / 他人主页玻璃画布（M5）",
+            subtitle: "严格隔离「个人主页」与「他人主页」：个人主页支持 Liquid Glass 信息卡片与标签栏透明化；他人主页仅做壁纸透出与轻量自适应玻璃，绝不改动关注/私信按钮与作品网格。"
+        )
+        let (eRow, eSw) = makeSwitchRow("启用主页玻璃画布") { [weak self] v in self?.mutateConfig { $0.profileCanvasEnabled = v } }
+        profileEnabledSwitch = eSw
+        body.addArrangedSubview(eRow)
+
+        let (oRow, oSw) = makeSwitchRow("允许他人主页自适应玻璃（仅壁纸与轻量透明）") { [weak self] v in self?.mutateConfig { $0.profileCanvas.otherProfileGlassEnabled = v } }
+        profileOtherGlassSwitch = oSw
+        body.addArrangedSubview(oRow)
+
+        let (gRow, gSw) = makeSwitchRow("个人主页信息区液态玻璃卡片") { [weak self] v in self?.mutateConfig { $0.profileCanvas.glassHeaderCardEnabled = v } }
+        profileHeaderCardSwitch = gSw
+        body.addArrangedSubview(gRow)
+
+        let (rRow, rSlider, rLabel) = makeSliderRow(
+            title: "信息卡片圆角半径",
+            min: Float(ProfileCanvasSettings.minCornerRadius),
+            max: Float(ProfileCanvasSettings.maxCornerRadius)
+        ) { [weak self] val, commit in
+            guard let self else { return }
+            let rounded = val.rounded()
+            self.profileRadiusLabel?.text = String(format: "%.0f pt", rounded)
+            if commit { self.mutateConfig { $0.profileCanvas.headerCornerRadius = Double(rounded) } }
+        }
+        profileRadiusSlider = rSlider
+        profileRadiusLabel = rLabel
+        body.addArrangedSubview(rRow)
+
+        let (iRow, iSlider, iLabel) = makeSliderRow(
+            title: "信息卡片水平边距",
+            min: Float(ProfileCanvasSettings.minHorizontalInset),
+            max: Float(ProfileCanvasSettings.maxHorizontalInset)
+        ) { [weak self] val, commit in
+            guard let self else { return }
+            let rounded = val.rounded()
+            self.profileInsetLabel?.text = String(format: "%.0f pt", rounded)
+            if commit { self.mutateConfig { $0.profileCanvas.headerHorizontalInset = Double(rounded) } }
+        }
+        profileInsetSlider = iSlider
+        profileInsetLabel = iLabel
+        body.addArrangedSubview(iRow)
+
+        let (bRow, bSw) = makeSwitchRow("显示玻璃高光描边") { [weak self] v in self?.mutateConfig { $0.profileCanvas.showHairlineBorder = v } }
+        profileBorderSwitch = bSw
+        body.addArrangedSubview(bRow)
+
+        let (hRow, hSw) = makeSwitchRow("透明化顶部导航栏背景") { [weak self] v in self?.mutateConfig { $0.profileCanvas.transparentizeHeader = v } }
+        profileHeaderChromeSwitch = hSw
+        body.addArrangedSubview(hRow)
+
+        let (tRow, tSw) = makeSwitchRow("透明化作品/喜欢分组标签栏背景（仅个人主页）") { [weak self] v in self?.mutateConfig { $0.profileCanvas.transparentizeTabStrip = v } }
+        profileTabStripSwitch = tSw
+        body.addArrangedSubview(tRow)
+
+        contentStack.addArrangedSubview(card)
+    }
+
     private func buildDiagnosticsSection() {
         let (card, body) = makeCard(
             title: "宿主诊断与恢复默认",
@@ -1338,6 +1413,17 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         messagesBorderSwitch?.isOn = cfg.messagesCanvas.showHairlineBorder
         messagesHeaderSwitch?.isOn = cfg.messagesCanvas.transparentizeHeader
         messagesSeparatorSwitch?.isOn = cfg.messagesCanvas.clearSeparators
+
+        profileEnabledSwitch?.isOn = cfg.profileCanvasEnabled
+        profileOtherGlassSwitch?.isOn = cfg.profileCanvas.otherProfileGlassEnabled
+        profileHeaderCardSwitch?.isOn = cfg.profileCanvas.glassHeaderCardEnabled
+        profileRadiusSlider?.value = Float(cfg.profileCanvas.headerCornerRadius)
+        profileRadiusLabel?.text = String(format: "%.0f pt", cfg.profileCanvas.headerCornerRadius)
+        profileInsetSlider?.value = Float(cfg.profileCanvas.headerHorizontalInset)
+        profileInsetLabel?.text = String(format: "%.0f pt", cfg.profileCanvas.headerHorizontalInset)
+        profileBorderSwitch?.isOn = cfg.profileCanvas.showHairlineBorder
+        profileHeaderChromeSwitch?.isOn = cfg.profileCanvas.transparentizeHeader
+        profileTabStripSwitch?.isOn = cfg.profileCanvas.transparentizeTabStrip
 
         if LKGlobalGlassThemeController.shared.transparencyPercent != cfg.glassMaterial.transparencyPercent {
             LKGlobalGlassThemeController.shared.setTransparency(cfg.glassMaterial.transparency)
