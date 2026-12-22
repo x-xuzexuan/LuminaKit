@@ -435,17 +435,22 @@ private let lkFeedSetClipsC: LKBoolSetterIMP = { objPtr, sel, clips in
         orig?(objPtr, sel, clips)
         return
     }
-    let obj = Unmanaged<AnyObject>.fromOpaque(objPtr).takeUnretainedValue()
-    guard let state = objc_getAssociatedObject(obj, &lkFeedClipKey) as? LKFeedClipState else {
+    let objAddr = UInt(bitPattern: objPtr)
+    let targetValue = MainActor.assumeIsolated { () -> Bool? in
+        guard let raw = UnsafeRawPointer(bitPattern: objAddr) else { return nil }
+        let obj = Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue()
+        guard let state = objc_getAssociatedObject(obj, &lkFeedClipKey) as? LKFeedClipState else {
+            return nil
+        }
+        state.originalClips = clips
+        return state.owners.allObjects.contains { $0.window != nil } ? false : clips
+    }
+    guard let targetValue else {
         orig?(objPtr, sel, clips)
         return
     }
-    state.originalClips = clips
-    let hasActiveOwner = MainActor.assumeIsolated {
-        state.owners.allObjects.contains { $0.window != nil }
-    }
     LKFeedHookTable.shared.withBypass {
-        orig?(objPtr, sel, hasActiveOwner ? false : clips)
+        orig?(objPtr, sel, targetValue)
     }
 }
 
@@ -455,16 +460,21 @@ private let lkFeedSetMasksToBoundsC: LKBoolSetterIMP = { objPtr, sel, masks in
         orig?(objPtr, sel, masks)
         return
     }
-    let obj = Unmanaged<AnyObject>.fromOpaque(objPtr).takeUnretainedValue()
-    guard let state = objc_getAssociatedObject(obj, &lkFeedClipKey) as? LKFeedClipState else {
+    let objAddr = UInt(bitPattern: objPtr)
+    let targetValue = MainActor.assumeIsolated { () -> Bool? in
+        guard let raw = UnsafeRawPointer(bitPattern: objAddr) else { return nil }
+        let obj = Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue()
+        guard let state = objc_getAssociatedObject(obj, &lkFeedClipKey) as? LKFeedClipState else {
+            return nil
+        }
+        state.originalClips = masks
+        return state.owners.allObjects.contains { $0.window != nil } ? false : masks
+    }
+    guard let targetValue else {
         orig?(objPtr, sel, masks)
         return
     }
-    state.originalClips = masks
-    let hasActiveOwner = MainActor.assumeIsolated {
-        state.owners.allObjects.contains { $0.window != nil }
-    }
-    orig?(objPtr, sel, hasActiveOwner ? false : masks)
+    orig?(objPtr, sel, targetValue)
 }
 
 private let lkFeedSetMaskC: LKObjSetterIMP = { objPtr, sel, maskPtr in
@@ -494,13 +504,15 @@ private let lkFeedMediaSetFrameC: LKFrameIMP = { objPtr, sel, requested in
         orig?(objPtr, sel, requested)
         return
     }
-    guard let view = Unmanaged<AnyObject>.fromOpaque(objPtr).takeUnretainedValue() as? UIView else {
-        orig?(objPtr, sel, requested)
-        return
-    }
+    let objAddr = UInt(bitPattern: objPtr)
     MainActor.assumeIsolated {
+        guard let raw = UnsafeRawPointer(bitPattern: objAddr),
+              let view = Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as? UIView else {
+            orig?(UnsafeRawPointer(bitPattern: objAddr)!, sel, requested)
+            return
+        }
         LKHostFeedPresentationController.shared.handleMediaSetFrame(view: view, requested: requested) { target in
-            orig?(objPtr, sel, target)
+            orig?(raw, sel, target)
         }
     }
 }
@@ -574,10 +586,11 @@ private let lkFeedSnapshotSetterC: LKObjSetterIMP = { objPtr, sel, snapshotPtr i
         orig?(objPtr, sel, snapshotPtr)
         return
     }
+    let snapAddr = snapshotPtr.map { UInt(bitPattern: $0) }
     MainActor.assumeIsolated {
         if let previous = LKHostFeedPresentationController.safeReadView(from: vc, key: "tabbarSnapshotView") {
-            let incoming = snapshotPtr.map { Unmanaged<AnyObject>.fromOpaque($0).takeUnretainedValue() }
-            if previous !== incoming {
+            let prevAddr = UInt(bitPattern: Unmanaged.passUnretained(previous).toOpaque())
+            if prevAddr != snapAddr {
                 LKHostFeedPresentationController.shared.restoreViewState(previous)
                 objc_setAssociatedObject(previous, &lkFeedSnapshotKey, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
             }
