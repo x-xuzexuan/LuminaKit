@@ -365,7 +365,7 @@ public final class LKProfileCanvasManager {
         var detectedCover = "none"
 
         func scan(_ view: UIView, depth: Int) {
-            guard depth < 14, !view.isHidden, view.alpha > 0.05 else { return }
+            guard depth < 16, !view.isHidden, view.alpha > 0.05 else { return }
             if String(describing: type(of: view)).hasPrefix("LK") { return }
 
             if let button = view as? UIButton,
@@ -383,16 +383,15 @@ public final class LKProfileCanvasManager {
 
             let frameInWin = view.convert(view.bounds, to: window)
 
-            // In Self Profile over custom wallpaper, completely fade the top cover banner
-            // (UIImageView, UIVisualEffectView, BDWebImage layer.contents, or decorative gradient scrim
-            // subtrees that extend down behind the stats/tabs block up to ~68% of screen height)
-            // so the custom wallpaper spans 100% edge-to-edge without the cover masking it.
+            // In Self Profile over custom wallpaper, fade BOTH the top cover image/blur AND Douyin's
+            // dominant-color flat slab (`CAGradientLayer` / solid `CALayer` / `UIImageView`) extending
+            // down to ~72% of screen height behind stats & tabs, so wallpaper renders edge-to-edge.
             if mode == .selfFull && hasWallpaper,
-               frameInWin.width >= window.bounds.width * 0.80,
-               frameInWin.height >= 96,
-               frameInWin.height <= window.bounds.height * 0.68,
+               frameInWin.width >= window.bounds.width * 0.78,
+               frameInWin.height >= 72,
+               frameInWin.height <= window.bounds.height * 0.72,
                frameInWin.maxY >= 80,
-               frameInWin.minY <= 140 {
+               frameInWin.minY <= 160 {
                 let isDecorative = isDecorativeBannerSubtree(view)
                 let isTopBannerImage = (view is UIImageView) && isDecorative
                 let isTopBlur = (view is UIVisualEffectView) && view.subviews.count <= 2 && isDecorative
@@ -405,8 +404,12 @@ public final class LKProfileCanvasManager {
                     }
                     return
                 }
-                if isDecorative, !(view is UIControl), !(view is UIScrollView) {
-                    hideGradientSublayersIfNeeded(in: view.layer)
+                // Always hide decorative gradient & flat dominant-color sublayers on wide top containers,
+                // even when the container also holds labels/buttons (`God`, `4 获赞`, `编辑主页`).
+                if !(view is UIControl), !(view is UIScrollView), !(view is UIImageView) {
+                    if hideTopBackdropSublayersIfNeeded(in: view.layer) && detectedCover == "none" {
+                        detectedCover = "L(\(String(describing: type(of: view)))):\(Int(frameInWin.height))"
+                    }
                 }
             }
 
@@ -495,7 +498,7 @@ public final class LKProfileCanvasManager {
                    ) {
                     headerCardHost = view
                 }
-                if depth <= 11 {
+                if depth <= 15 {
                     clearBackgroundIfNeeded(view)
                 }
             }
@@ -596,12 +599,20 @@ public final class LKProfileCanvasManager {
         return true
     }
 
-    private func hideGradientSublayersIfNeeded(in layer: CALayer) {
-        guard let sublayers = layer.sublayers else { return }
-        for sub in sublayers where sub is CAGradientLayer {
+    @discardableResult
+    private func hideTopBackdropSublayersIfNeeded(in layer: CALayer) -> Bool {
+        guard let sublayers = layer.sublayers else { return false }
+        var hidAny = false
+        for sub in sublayers {
+            guard !sub.isHidden, sub.opacity > 0.02 else { continue }
+            let isGradient = sub is CAGradientLayer
+            let isSolidColorLeaf = (type(of: sub) == CALayer.self)
+                && sub.contents == nil
+                && (sub.sublayers?.isEmpty ?? true)
+                && (sub.backgroundColor?.alpha ?? 0) > 0.08
+            guard isGradient || isSolidColorLeaf else { continue }
             guard sub.bounds.width >= layer.bounds.width * 0.72,
-                  sub.bounds.height >= 64,
-                  !sub.isHidden, sub.opacity > 0.02 else { continue }
+                  sub.bounds.height >= 48 else { continue }
             if savedLayerStates.object(forKey: sub) == nil {
                 savedLayerStates.setObject(
                     SavedLayerBox(SavedLayerOpacity(opacity: sub.opacity, isHidden: sub.isHidden)),
@@ -611,7 +622,9 @@ public final class LKProfileCanvasManager {
             }
             sub.opacity = 0.0
             sub.isHidden = true
+            hidAny = true
         }
+        return hidAny
     }
 
     private func applyAdaptiveInkIfNeeded(to label: UILabel) {

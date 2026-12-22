@@ -208,13 +208,13 @@ public final class LKBackdropManager {
     private func makeTopLevelScrollContainersTransparent(in root: UIView) {
         clearBackgroundSafely(root)
         func walk(_ container: UIView, depth: Int) {
-            guard depth < 5 else { return }
+            guard depth < 8 else { return }
             for sub in container.subviews {
                 if sub === backdropView { continue }
                 if String(describing: type(of: sub)).hasPrefix("LK") { continue }
                 if sub is UIImageView || sub is UILabel || sub is UIControl { continue }
-                let matchesWidth = sub.bounds.width >= max(1, root.bounds.width * 0.80)
-                if sub is UITableView || sub is UICollectionView || (matchesWidth && sub.bounds.height >= root.bounds.height * 0.35) {
+                let matchesWidth = sub.bounds.width >= max(1, root.bounds.width * 0.78)
+                if sub is UITableView || sub is UICollectionView || (matchesWidth && sub.bounds.height >= root.bounds.height * 0.28) {
                     clearBackgroundSafely(sub)
                     walk(sub, depth: depth + 1)
                 }

@@ -309,6 +309,9 @@ public final class LKHostCoordinator {
             effectiveScope = scope
         }
 
+        let isOverlayBlocked = isExcludedScreen || lifecycle.isExcludedOverlayVisible
+        let xSkinScope: SceneScope = isOverlayBlocked ? .other : effectiveScope
+
         let resolvedAppearance = resolveAppearance(config: config, window: window)
         let isMessagesCanvasWillRun = LKMessagesCanvasPolicy.shouldActivate(
             masterEnabled: config.masterEnabled,
@@ -323,7 +326,7 @@ public final class LKHostCoordinator {
         )
         let backdropDecision = backdropManager.sync(
             config: config,
-            scope: effectiveScope,
+            scope: isOverlayBlocked && effectiveScope == .homeFeed ? .other : effectiveScope,
             targetViewController: leafVC,
             appearance: resolvedAppearance,
             isDynamicVideoPlaying: (effectiveScope == .homeFeed),
@@ -352,7 +355,7 @@ public final class LKHostCoordinator {
 
         LKXTimelineSkinManager.shared.sync(
             config: config,
-            scope: effectiveScope,
+            scope: xSkinScope,
             targetViewController: leafVC,
             window: window,
             appearance: resolvedAppearance

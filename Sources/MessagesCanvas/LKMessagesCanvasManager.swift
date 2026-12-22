@@ -91,9 +91,9 @@ private final class LKMessagesCardBackdropView: UIView {
         backgroundColor = .clear
         layer.cornerRadius = CGFloat(style.cornerRadius)
         glassSurface.updateShapeOnly(.rounded(CGFloat(style.cornerRadius)))
-        // Apply a soft adaptive tint on top of persistent `.clear` UIGlassEffect substrate (zero teardown flash).
+        // Rich frosted glass surface over custom wallpaper (no extra *0.65 thinning).
         glassSurface.configure(
-            tintColor: UIColor(white: style.fillWhite, alpha: style.fillAlpha * 0.65),
+            tintColor: UIColor(white: style.fillWhite, alpha: style.fillAlpha),
             updateTint: true
         )
         switch cornerPosition {
@@ -478,13 +478,37 @@ public final class LKMessagesCanvasManager {
            lastConfig.messagesCanvas.transparentizeHeader {
             makeNavBarTransparentIfNeeded(navBar)
         }
+        // Clear any opaque black header sibling sitting directly inside nav/container above `rootView`.
+        if let navView = activeVC?.navigationController?.viewIfLoaded, navView !== rootView, navView !== window {
+            clearBackgroundIfNeeded(navView)
+            for sub in navView.subviews where sub !== rootView && !String(describing: type(of: sub)).hasPrefix("LK") {
+                let f = sub.convert(sub.bounds, to: window)
+                if f.minY <= 96 && f.height <= 168 && f.width >= window.bounds.width * 0.78 && !containsScrollView(sub, depth: 0) {
+                    if clearBackgroundIfNeeded(sub) {
+                        clearedChrome.add(sub)
+                    }
+                    clearTopChromeSublayers(in: sub, depth: 0)
+                }
+            }
+        }
+        if let parent = rootView.superview, parent !== window, parent !== activeVC?.navigationController?.viewIfLoaded {
+            for sub in parent.subviews where sub !== rootView && !String(describing: type(of: sub)).hasPrefix("LK") {
+                let f = sub.convert(sub.bounds, to: window)
+                if f.minY <= 96 && f.height <= 168 && f.width >= window.bounds.width * 0.78 && !containsScrollView(sub, depth: 0) {
+                    if clearBackgroundIfNeeded(sub) {
+                        clearedChrome.add(sub)
+                    }
+                    clearTopChromeSublayers(in: sub, depth: 0)
+                }
+            }
+        }
 
         var primaryList: UIScrollView?
         var primaryArea: CGFloat = 0
         var detectedProbe = "none"
 
         func scan(_ view: UIView, depth: Int) {
-            guard depth < 14, !view.isHidden, view.alpha > 0.05 else { return }
+            guard depth < 16, !view.isHidden, view.alpha > 0.05 else { return }
             if String(describing: type(of: view)).hasPrefix("LK") { return }
 
             if let tv = view as? UITableView {
@@ -506,6 +530,7 @@ public final class LKMessagesCanvasManager {
                     if let bgView = cv.backgroundView {
                         clearBackgroundIfNeeded(bgView)
                     }
+                    clearScrollWrapperSubviews(in: cv, window: window)
                     styleVisibleCollectionCells(in: cv, window: window)
                     if area > primaryArea {
                         primaryArea = area
@@ -553,8 +578,8 @@ public final class LKMessagesCanvasManager {
                 if clearBackgroundIfNeeded(view) {
                     clearedChrome.add(view)
                 }
-            } else if depth <= 5 && !(view is UILabel) && !(view is UIImageView) && !(view is UIControl) {
-                if frameInWin.width >= window.bounds.width * 0.80 && frameInWin.height >= window.bounds.height * 0.14 {
+            } else if !(view is UILabel) && !(view is UIImageView) && !(view is UIControl) {
+                if frameInWin.width >= window.bounds.width * 0.78 && frameInWin.height >= 48 {
                     clearBackgroundIfNeeded(view)
                 }
             }
@@ -587,6 +612,7 @@ public final class LKMessagesCanvasManager {
         if let bgView = tableView.backgroundView {
             clearBackgroundIfNeeded(bgView)
         }
+        clearScrollWrapperSubviews(in: tableView, window: window)
         if lastConfig.messagesCanvas.clearSeparators {
             if tableView.separatorStyle != .none {
                 tableView.separatorStyle = .none
@@ -757,9 +783,20 @@ public final class LKMessagesCanvasManager {
         clearedViews.add(view)
     }
 
+    private func clearScrollWrapperSubviews(in scrollView: UIScrollView, window: UIWindow) {
+        for sub in scrollView.subviews {
+            if sub is UITableViewCell || sub is UICollectionViewCell { continue }
+            if sub is UIControl || sub is UIImageView || sub is UILabel { continue }
+            if String(describing: type(of: sub)).hasPrefix("LK") { continue }
+            if sub.bounds.width >= window.bounds.width * 0.78 && sub.bounds.height >= 40 {
+                clearBackgroundIfNeeded(sub)
+            }
+        }
+    }
+
     private func clearTopChromeSublayers(in chrome: UIView, depth: Int) {
         guard depth < 5 else { return }
-        hideGradientSublayersIfNeeded(in: chrome.layer)
+        hideTopBackdropSublayersIfNeeded(in: chrome.layer)
         for sub in chrome.subviews {
             if String(describing: type(of: sub)).hasPrefix("LK") { continue }
             if let blur = sub as? UIVisualEffectView {
@@ -784,12 +821,18 @@ public final class LKMessagesCanvasManager {
         }
     }
 
-    private func hideGradientSublayersIfNeeded(in layer: CALayer) {
+    private func hideTopBackdropSublayersIfNeeded(in layer: CALayer) {
         guard let sublayers = layer.sublayers else { return }
-        for sub in sublayers where sub is CAGradientLayer {
+        for sub in sublayers {
+            guard !sub.isHidden, sub.opacity > 0.02 else { continue }
+            let isGradient = sub is CAGradientLayer
+            let isSolidColorLeaf = (type(of: sub) == CALayer.self)
+                && sub.contents == nil
+                && (sub.sublayers?.isEmpty ?? true)
+                && (sub.backgroundColor?.alpha ?? 0) > 0.08
+            guard isGradient || isSolidColorLeaf else { continue }
             guard sub.bounds.width >= layer.bounds.width * 0.72,
-                  sub.bounds.height >= 36,
-                  !sub.isHidden, sub.opacity > 0.02 else { continue }
+                  sub.bounds.height >= 36 else { continue }
             if savedLayerStates.object(forKey: sub) == nil {
                 savedLayerStates.setObject(
                     SavedLayerBox(SavedLayerOpacity(opacity: sub.opacity, isHidden: sub.isHidden)),
