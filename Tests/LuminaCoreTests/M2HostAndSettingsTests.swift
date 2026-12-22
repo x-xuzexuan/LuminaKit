@@ -653,5 +653,35 @@ final class M2HostAndSettingsTests: XCTestCase {
         XCTAssertTrue(LKTabButtonClassFilter.isPublishOrPlusButton(className: "AWENormalModeTabBarGeneralPlusButton"))
         XCTAssertTrue(LKTabButtonClassFilter.isPublishOrPlusButton(className: "CustomShootCameraButton"))
         XCTAssertFalse(LKTabButtonClassFilter.isPublishOrPlusButton(className: "AWENormalModeTabBarGeneralButton"))
+
+        // Safe bottom-bar wrapper filter clears narrow bottom containers without touching full-screen/scroll hosts.
+        let winBounds = CGRect(x: 0, y: 0, width: 393, height: 852)
+        XCTAssertTrue(LKBottomChromeFilter.isClearableBottomBarWrapper(
+            frameInWindow: CGRect(x: 0, y: 769, width: 393, height: 83),
+            windowBounds: winBounds,
+            hasScrollContent: false,
+            isWindow: false
+        ))
+        XCTAssertFalse(LKBottomChromeFilter.isClearableBottomBarWrapper(
+            frameInWindow: winBounds,
+            windowBounds: winBounds,
+            hasScrollContent: false,
+            isWindow: false
+        ))
+        XCTAssertFalse(LKBottomChromeFilter.isClearableBottomBarWrapper(
+            frameInWindow: CGRect(x: 0, y: 769, width: 393, height: 83),
+            windowBounds: winBounds,
+            hasScrollContent: true,
+            isWindow: false
+        ))
+        XCTAssertFalse(LKBottomChromeFilter.isClearableBottomBarWrapper(
+            frameInWindow: CGRect(x: 0, y: 769, width: 393, height: 83),
+            windowBounds: winBounds,
+            hasScrollContent: false,
+            isWindow: true
+        ))
+        XCTAssertTrue(LKBottomChromeFilter.isBottomDecorationClassName("AWENormalModeTabBarBlurView"))
+        XCTAssertTrue(LKBottomChromeFilter.isBottomDecorationClassName("AWETabBarSkinContainerView"))
+        XCTAssertFalse(LKBottomChromeFilter.isBottomDecorationClassName("UIView"))
     }
 }

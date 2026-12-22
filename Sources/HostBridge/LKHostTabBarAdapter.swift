@@ -244,8 +244,16 @@ public final class LKHostTabBarAdapter {
             if let plusCtrl = findPlusControl(in: match.bar) {
                 LKHostTabBarSuppressor.shared.registerCenterControlToSuppress(plusCtrl)
             }
+            for extraBar in match.additionalBars {
+                LKHostTabBarSuppressor.shared.suppressAdditionalBar(extraBar)
+                LKHostTabBarSuppressor.shared.suppressAdditionalCenterControl(findPlusControl(in: extraBar))
+            }
 
             let ctrlName = match.controller.map { shortClassName($0) } ?? "nil"
+            let btnDescCheck = match.bindings.values.allSatisfy { b in
+                guard let btn = b.aweTabButton else { return true }
+                return btn.isDescendant(of: match.bar)
+            }
             let detailsParts = LKHostTabKind.allCases.compactMap { kind -> String? in
                 guard let b = match.bindings[kind] else { return nil }
                 return "\(kind.displayTitle):\(b.diagnosticTag)"
@@ -254,7 +262,7 @@ public final class LKHostTabBarAdapter {
                 mode: .customBottomStrip,
                 selectedTab: selected,
                 detectedLabels: match.labels,
-                bindingDetails: "AWETabBar(ctrl=\(ctrlName),n=\(match.bindings.count)) | " + detailsParts.joined(separator: ", "),
+                bindingDetails: "AWETabBar(ctrl=\(ctrlName),n=\(match.bindings.count),extra=\(match.additionalBars.count),inBar=\(btnDescCheck ? 1 : 0)) | " + detailsParts.joined(separator: ", "),
                 friendsUnreadCount: friendsBadge.count,
                 messagesUnreadCount: messagesBadge.count,
                 friendsHasDot: friendsBadge.hasDot,
@@ -475,6 +483,7 @@ public final class LKHostTabBarAdapter {
 
     private struct DouyinBarMatch {
         let bar: UIView
+        let additionalBars: [UIView]
         let controller: AnyObject?
         let bindings: [LKHostTabKind: CustomTabBinding]
         let labels: [String]
@@ -485,36 +494,50 @@ public final class LKHostTabBarAdapter {
             return nil
         }
 
-        var foundBar: UIView?
+        // Collect ALL `AWENormalModeTabBar` instances across all visible normal windows (up to depth 18)
+        // so duplicate/transition/per-tab copies can never leak behind the floating Liquid Glass dock.
+        var candidateWindows: [UIWindow] = [window]
+        if let scene = window.windowScene {
+            for w in scene.windows where w !== window && w.windowLevel == .normal && !shortClassName(w).hasPrefix("LK") {
+                candidateWindows.append(w)
+            }
+        }
+
+        var foundBars: [UIView] = []
+        var seenIDs = Set<ObjectIdentifier>()
         func scan(_ view: UIView, depth: Int) {
-            guard foundBar == nil, depth < 12 else { return }
+            guard depth < 18 else { return }
             if shortClassName(view).hasPrefix("LK") { return }
             if view.isKind(of: barClass) {
-                foundBar = view
+                let id = ObjectIdentifier(view)
+                if seenIDs.insert(id).inserted {
+                    foundBars.append(view)
+                }
                 return
             }
             for sub in view.subviews {
                 scan(sub, depth: depth + 1)
             }
         }
-        scan(window, depth: 0)
-        guard let bar = foundBar else { return nil }
+        for w in candidateWindows {
+            scan(w, depth: 0)
+        }
+        guard !foundBars.isEmpty else { return nil }
+
+        // Prefer the bar in the primary key window with the most valid non-Plus buttons.
+        let scored = foundBars.map { candidate -> (bar: UIView, navCount: Int, inKey: Bool) in
+            let navCount = extractNavButtons(from: candidate).count
+            return (candidate, navCount, candidate.window === window)
+        }.sorted { lhs, rhs in
+            if lhs.inKey != rhs.inKey { return lhs.inKey }
+            return lhs.navCount > rhs.navCount
+        }
+        let bar = scored[0].bar
+        let additionalBars = scored.dropFirst().map(\.bar)
 
         let controller = resolveTabController(fromBar: bar, rootVC: rootVC)
 
-        // Read `tabBar.tabBarButtons` directly; strictly filter out any Plus/Publish/Camera button!
-        var rawButtons: [UIView] = []
-        if let arr = LKHostFeedPresentationController.safeReadObject(from: bar, key: "tabBarButtons") as? [Any] {
-            rawButtons = arr.compactMap { $0 as? UIView }
-        }
-        if rawButtons.isEmpty, let generalBtnCls = NSClassFromString("AWENormalModeTabBarGeneralButton") {
-            rawButtons = bar.subviews.filter { $0.isKind(of: generalBtnCls) }
-        }
-
-        let navButtons = rawButtons.filter { btn in
-            let cls = shortClassName(btn)
-            return !LKTabButtonClassFilter.isPublishOrPlusButton(className: cls)
-        }
+        let navButtons = extractNavButtons(from: bar)
         guard navButtons.count >= 3 else { return nil }
 
         // Sort strictly left-to-right in bar coordinates.
@@ -557,7 +580,20 @@ public final class LKHostTabBarAdapter {
         }
 
         guard bindings.count >= 3 else { return nil }
-        return DouyinBarMatch(bar: bar, controller: controller, bindings: bindings, labels: labels)
+        return DouyinBarMatch(bar: bar, additionalBars: additionalBars, controller: controller, bindings: bindings, labels: labels)
+    }
+
+    private func extractNavButtons(from bar: UIView) -> [UIView] {
+        var rawButtons: [UIView] = []
+        if let arr = LKHostFeedPresentationController.safeReadObject(from: bar, key: "tabBarButtons") as? [Any] {
+            rawButtons = arr.compactMap { $0 as? UIView }
+        }
+        if rawButtons.isEmpty, let generalBtnCls = NSClassFromString("AWENormalModeTabBarGeneralButton") {
+            rawButtons = bar.subviews.filter { $0.isKind(of: generalBtnCls) }
+        }
+        return rawButtons.filter { btn in
+            !LKTabButtonClassFilter.isPublishOrPlusButton(className: shortClassName(btn))
+        }
     }
 
     private func makeDouyinBinding(

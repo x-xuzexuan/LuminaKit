@@ -292,7 +292,7 @@ public final class LKHostCoordinator {
             glassDockEnabled: config.glassDockEnabled,
             layoutMode: config.homePortraitLayoutMode
         )
-        LKHostFeedPresentationController.shared.setEnabled(shouldExpandFeed, window: window)
+        LKHostFeedPresentationController.shared.setEnabled(shouldExpandFeed, window: window, leafVC: leafVC)
 
         if shouldShowDock {
             dockView.setRenderStyle(config.dockRenderStyle)

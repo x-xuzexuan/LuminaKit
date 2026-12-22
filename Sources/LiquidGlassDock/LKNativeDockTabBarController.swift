@@ -71,6 +71,7 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
         view.clipsToBounds = false
         tabBar.clipsToBounds = false
         tabBar.isTranslucent = true
+        tabBar.backgroundColor = .clear
         tabBar.accessibilityIdentifier = "LKNativeDockTabBar"
     }
 

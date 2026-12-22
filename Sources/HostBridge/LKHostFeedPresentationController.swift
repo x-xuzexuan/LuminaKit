@@ -116,92 +116,311 @@ public enum LKFeedViewportMath {
     }
 }
 
+/// Pure-Swift filter verifying whether a host tab bar's direct wrapper superview is safe to make
+/// transparent (never clearing full-screen page containers or scroll-view hosts).
+public enum LKBottomChromeFilter {
+    public static let maxWrapperHeight: CGFloat = 132
+    public static let minWidthRatio: CGFloat = 0.78
+
+    public static func isClearableBottomBarWrapper(
+        frameInWindow: CGRect,
+        windowBounds: CGRect,
+        hasScrollContent: Bool,
+        isWindow: Bool
+    ) -> Bool {
+        guard !isWindow, !hasScrollContent,
+              windowBounds.width > 0, windowBounds.height > 0,
+              frameInWindow.height > 0, frameInWindow.height <= maxWrapperHeight,
+              frameInWindow.width >= windowBounds.width * minWidthRatio,
+              frameInWindow.maxY >= windowBounds.maxY - 6 else {
+            return false
+        }
+        return true
+    }
+
+    public static func isBottomDecorationClassName(_ className: String) -> Bool {
+        className == "AWENormalModeTabBarBlurView"
+            || className == "AWETabBarSkinContainerView"
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 import ObjectiveC.runtime
+import os.lock
 import LuminaCore
 
-/// Safe, zero-global-swizzle feed & chrome coordinator.
+private typealias LKChromeVoidIMP = @convention(c) (UnsafeRawPointer, Selector) -> Void
+private typealias LKChromeObjSetterIMP = @convention(c) (UnsafeRawPointer, Selector, UnsafeRawPointer?) -> Void
+
+private final class LKBottomChromeHookState: @unchecked Sendable {
+    static let shared = LKBottomChromeHookState()
+
+    private let lock: UnsafeMutablePointer<os_unfair_lock_s>
+    var isEnabled = false
+    private var origVoidIMPs: [String: LKChromeVoidIMP] = [:]
+    private var origSnapshotSetter: LKChromeObjSetterIMP?
+
+    private init() {
+        lock = UnsafeMutablePointer<os_unfair_lock_s>.allocate(capacity: 1)
+        lock.initialize(to: os_unfair_lock_s())
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        os_unfair_lock_lock(lock)
+        isEnabled = enabled
+        os_unfair_lock_unlock(lock)
+    }
+
+    func registerVoidIMP(key: String, imp: LKChromeVoidIMP) {
+        os_unfair_lock_lock(lock)
+        origVoidIMPs[key] = imp
+        os_unfair_lock_unlock(lock)
+    }
+
+    func voidIMP(key: String) -> (LKChromeVoidIMP?, Bool) {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        return (origVoidIMPs[key], isEnabled)
+    }
+
+    func registerSnapshotSetter(_ imp: LKChromeObjSetterIMP) {
+        os_unfair_lock_lock(lock)
+        origSnapshotSetter = imp
+        os_unfair_lock_unlock(lock)
+    }
+
+    func snapshotSetter() -> (LKChromeObjSetterIMP?, Bool) {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        return (origSnapshotSetter, isEnabled)
+    }
+}
+
+private func lkHideViewImmediately(_ viewPtr: UnsafeRawPointer) {
+    let viewBits = UInt(bitPattern: viewPtr)
+    MainActor.assumeIsolated {
+        guard let ptr = UnsafeRawPointer(bitPattern: viewBits) else { return }
+        let view = Unmanaged<UIView>.fromOpaque(ptr).takeUnretainedValue()
+        view.alpha = 0.0
+        view.isHidden = true
+        view.backgroundColor = .clear
+        view.layer.opacity = 0.0
+        view.layer.isHidden = true
+    }
+}
+
+private let lkBlurViewLayoutC: LKChromeVoidIMP = { objPtr, sel in
+    let key = "AWENormalModeTabBarBlurView:\(NSStringFromSelector(sel))"
+    let (orig, enabled) = LKBottomChromeHookState.shared.voidIMP(key: key)
+    orig?(objPtr, sel)
+    if enabled && Thread.isMainThread {
+        lkHideViewImmediately(objPtr)
+    }
+}
+
+private let lkSkinViewLayoutC: LKChromeVoidIMP = { objPtr, sel in
+    let key = "AWETabBarSkinContainerView:\(NSStringFromSelector(sel))"
+    let (orig, enabled) = LKBottomChromeHookState.shared.voidIMP(key: key)
+    orig?(objPtr, sel)
+    if enabled && Thread.isMainThread {
+        lkHideViewImmediately(objPtr)
+    }
+}
+
+private let lkSnapshotSetterC: LKChromeObjSetterIMP = { objPtr, sel, argPtr in
+    let (orig, enabled) = LKBottomChromeHookState.shared.snapshotSetter()
+    orig?(objPtr, sel, argPtr)
+    if enabled && Thread.isMainThread, let argPtr {
+        let argBits = UInt(bitPattern: argPtr)
+        MainActor.assumeIsolated {
+            guard let ptr = UnsafeRawPointer(bitPattern: argBits) else { return }
+            let obj = Unmanaged<AnyObject>.fromOpaque(ptr).takeUnretainedValue()
+            if let view = obj as? UIView {
+                view.alpha = 0.0
+                view.isHidden = true
+                view.backgroundColor = .clear
+                view.layer.opacity = 0.0
+                view.layer.isHidden = true
+            }
+        }
+    }
+}
+
+/// Safe, zero-global-swizzle feed & bottom-bar chrome coordinator.
 ///
 /// NOTE: Previous M2.9 builds globally swizzled `UIView.setBackgroundColor:`,
 /// `UIView.setClipsToBounds:`, `CALayer.setMasksToBounds:`, and `CALayer.setMask:`
 /// which caused severe `Fence Hang 9000+ ms` stalls, dropped corner clipping
 /// (square avatars & badges), and corrupted backgrounds across Douyin and Settings.
 ///
-/// M2.11 removes ALL global `UIView`/`CALayer` hooks completely and only performs
-/// lightweight, lossless Objective-C property inspection helpers plus optional clearing
-/// of the host tab bar's own blur/background container.
+/// M2.12 keeps ZERO global `UIView`/`CALayer` hooks while targeting ONLY Douyin's own
+/// native bottom-bar chrome classes (`AWENormalModeTabBar`, `AWENormalModeTabBarBlurView`,
+/// `AWETabBarSkinContainerView`, and `AWEFeedTableViewController.tabbarSnapshotView`)
+/// plus safe narrow wrapper containers so the area behind the floating Liquid Glass dock
+/// stays genuinely transparent with zero ghost native icons.
 @MainActor
 public final class LKHostFeedPresentationController {
     public static let shared = LKHostFeedPresentationController()
 
+    private static let barBackgroundKeys = [
+        "backgroundView",
+        "skinContainerView",
+        "separatorLine",
+        "awe_blurView",
+        "darkBackgroundImageView",
+        "lightBackgroundImageView",
+        "compactModeBackgroundView",
+    ]
+
+    private struct SavedViewState {
+        let backgroundColor: UIColor?
+        let isOpaque: Bool
+        let isHidden: Bool
+        let alpha: CGFloat
+    }
+
     public private(set) var isEnabled = false
+    private var hasInstalledTargetedHooks = false
+
     private let trackedBars = NSHashTable<UIView>.weakObjects()
-    private let savedBarColors = NSMapTable<UIView, UIColor>.weakToStrongObjects()
+    private let trackedDecorations = NSHashTable<UIView>.weakObjects()
+    private let trackedSnapshots = NSHashTable<UIView>.weakObjects()
+    private let trackedWrappers = NSHashTable<UIView>.weakObjects()
+    private let savedStates = NSMapTable<UIView, SavedStateBox>.weakToStrongObjects()
+
+    private final class SavedStateBox {
+        let value: SavedViewState
+        init(_ value: SavedViewState) { self.value = value }
+    }
 
     private init() {}
 
     public var diagnosticSummary: String {
-        "safe-mode=\(isEnabled ? "ON" : "OFF")(globalHooks=0,bars=\(trackedBars.allObjects.count))"
+        let supSummary = LKHostTabBarSuppressor.shared.diagnosticSummary
+        return "safe-mode=\(isEnabled ? "ON" : "OFF")(globalHooks=0,bars=\(trackedBars.allObjects.count),blurs=\(trackedDecorations.allObjects.count),snaps=\(trackedSnapshots.allObjects.count),wraps=\(trackedWrappers.allObjects.count)) \(supSummary)"
     }
 
-    public func setEnabled(_ enabled: Bool, window: UIWindow?) {
+    public func setEnabled(_ enabled: Bool, window: UIWindow?, leafVC: UIViewController? = nil) {
         guard LKHostLifecycleObserver.isSafeToActivateInCurrentProcess else { return }
         if !enabled {
             let wasEnabled = isEnabled
             isEnabled = false
+            LKBottomChromeHookState.shared.setEnabled(false)
             if wasEnabled {
                 restoreAll()
             }
             return
         }
+        installTargetedChromeHooksIfNeeded()
         isEnabled = true
+        LKBottomChromeHookState.shared.setEnabled(true)
         if let window {
-            refresh(in: window)
+            refresh(in: window, leafVC: leafVC)
         }
     }
 
-    public func refresh(in window: UIWindow?) {
+    public func refresh(in window: UIWindow?, leafVC: UIViewController? = nil) {
         guard isEnabled, let window else { return }
-        guard let barClass = NSClassFromString("AWENormalModeTabBar") else { return }
+        let barClass = NSClassFromString("AWENormalModeTabBar")
         let blurClass = NSClassFromString("AWENormalModeTabBarBlurView")
+        let skinClass = NSClassFromString("AWETabBarSkinContainerView")
 
-        func scan(_ view: UIView, depth: Int) {
-            guard depth < 8 else { return }
+        var candidateWindows: [UIWindow] = [window]
+        if let scene = window.windowScene {
+            for w in scene.windows where w !== window && w.windowLevel == .normal && !String(describing: type(of: w)).hasPrefix("LK") {
+                candidateWindows.append(w)
+            }
+        }
+
+        func scan(_ view: UIView, in win: UIWindow, depth: Int) {
+            guard depth < 18 else { return }
             if String(describing: type(of: view)).hasPrefix("LK") { return }
-            if view.isKind(of: barClass) {
+            if let barClass, view.isKind(of: barClass) {
                 trackedBars.add(view)
-                clearBarBackgroundOnly(view)
+                clearBarInternalChrome(view, in: win)
+                LKHostTabBarSuppressor.shared.suppressAdditionalBar(view)
                 return
             }
             if let blurClass, view.isKind(of: blurClass) {
-                clearBarBackgroundOnly(view)
+                hideDecoration(view, into: trackedDecorations)
+                return
+            }
+            if let skinClass, view.isKind(of: skinClass) {
+                hideDecoration(view, into: trackedDecorations)
                 return
             }
             for sub in view.subviews {
-                scan(sub, depth: depth + 1)
+                scan(sub, in: win, depth: depth + 1)
             }
         }
-        scan(window, depth: 0)
+        for w in candidateWindows {
+            scan(w, in: w, depth: 0)
+        }
+
+        // Also hide any `tabbarSnapshotView` owned by `AWEFeedTableViewController` or active ancestors.
+        var cursor: UIViewController? = leafVC ?? window.rootViewController
+        var hops = 0
+        while let current = cursor, hops < 10 {
+            if let snap = Self.safeReadView(from: current, key: "tabbarSnapshotView") {
+                hideDecoration(snap, into: trackedSnapshots)
+            }
+            for child in current.children {
+                if let snap = Self.safeReadView(from: child, key: "tabbarSnapshotView") {
+                    hideDecoration(snap, into: trackedSnapshots)
+                }
+            }
+            cursor = current.parent
+            hops += 1
+        }
     }
 
     public func restoreAll() {
-        for bar in trackedBars.allObjects {
-            if let orig = savedBarColors.object(forKey: bar) {
-                bar.backgroundColor = orig
+        for table in [trackedBars, trackedDecorations, trackedSnapshots, trackedWrappers] {
+            for view in table.allObjects {
+                if let box = savedStates.object(forKey: view) {
+                    let s = box.value
+                    view.backgroundColor = s.backgroundColor
+                    view.isOpaque = s.isOpaque
+                    view.isHidden = s.isHidden
+                    view.alpha = s.alpha
+                    view.layer.isHidden = s.isHidden
+                    view.layer.opacity = Float(s.alpha)
+                }
             }
+            table.removeAllObjects()
         }
-        trackedBars.removeAllObjects()
-        savedBarColors.removeAllObjects()
+        savedStates.removeAllObjects()
     }
 
-    private func clearBarBackgroundOnly(_ bar: UIView) {
-        if let existing = bar.backgroundColor, existing != .clear {
-            if savedBarColors.object(forKey: bar) == nil {
-                savedBarColors.setObject(existing, forKey: bar)
-            }
-            bar.backgroundColor = .clear
-        }
+    private func saveStateIfNeeded(for view: UIView) {
+        guard savedStates.object(forKey: view) == nil else { return }
+        savedStates.setObject(
+            SavedStateBox(SavedViewState(
+                backgroundColor: view.backgroundColor,
+                isOpaque: view.isOpaque,
+                isHidden: view.isHidden,
+                alpha: view.alpha
+            )),
+            forKey: view
+        )
+    }
+
+    private func hideDecoration(_ view: UIView, into table: NSHashTable<UIView>) {
+        saveStateIfNeeded(for: view)
+        table.add(view)
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.alpha = 0.0
+        view.isHidden = true
+        view.layer.opacity = 0.0
+        view.layer.isHidden = true
+    }
+
+    private func clearBarInternalChrome(_ bar: UIView, in window: UIWindow) {
+        saveStateIfNeeded(for: bar)
+        bar.backgroundColor = .clear
+        bar.isOpaque = false
         if let tabBar = bar as? UITabBar {
             let clear = UITabBarAppearance()
             clear.configureWithTransparentBackground()
@@ -210,6 +429,75 @@ public final class LKHostFeedPresentationController {
             clear.shadowColor = .clear
             tabBar.standardAppearance = clear
             tabBar.scrollEdgeAppearance = clear
+        }
+        for key in Self.barBackgroundKeys {
+            if let bg = Self.safeReadView(from: bar, key: key), bg !== bar {
+                hideDecoration(bg, into: trackedDecorations)
+            }
+        }
+        // Clear any narrow bottom-only wrapper container directly wrapping `AWENormalModeTabBar`
+        // (never touching full-screen page containers or scroll hosts).
+        if let wrapper = bar.superview {
+            let frameInWin = wrapper.convert(wrapper.bounds, to: window)
+            let hasScroll = containsScrollView(wrapper, depth: 0)
+            if LKBottomChromeFilter.isClearableBottomBarWrapper(
+                frameInWindow: frameInWin,
+                windowBounds: window.bounds,
+                hasScrollContent: hasScroll,
+                isWindow: wrapper === window
+            ) {
+                saveStateIfNeeded(for: wrapper)
+                trackedWrappers.add(wrapper)
+                wrapper.backgroundColor = .clear
+                wrapper.isOpaque = false
+            }
+        }
+    }
+
+    private func containsScrollView(_ root: UIView, depth: Int) -> Bool {
+        guard depth < 3 else { return false }
+        if root is UIScrollView { return true }
+        for sub in root.subviews {
+            if containsScrollView(sub, depth: depth + 1) { return true }
+        }
+        return false
+    }
+
+    private func installTargetedChromeHooksIfNeeded() {
+        guard !hasInstalledTargetedHooks else { return }
+        hasInstalledTargetedHooks = true
+
+        let targetedClasses: [(String, LKChromeVoidIMP)] = [
+            ("AWENormalModeTabBarBlurView", lkBlurViewLayoutC),
+            ("AWETabBarSkinContainerView", lkSkinViewLayoutC),
+        ]
+        for (className, imp) in targetedClasses {
+            guard let cls = NSClassFromString(className) else { continue }
+            for sel in [#selector(UIView.layoutSubviews), #selector(UIView.didMoveToWindow)] {
+                guard let m = class_getInstanceMethod(cls, sel),
+                      let enc = method_getTypeEncoding(m) else { continue }
+                let key = "\(className):\(NSStringFromSelector(sel))"
+                let orig = unsafeBitCast(method_getImplementation(m), to: LKChromeVoidIMP.self)
+                LKBottomChromeHookState.shared.registerVoidIMP(key: key, imp: orig)
+                let newIMP = unsafeBitCast(imp, to: IMP.self)
+                if !class_addMethod(cls, sel, newIMP, enc) {
+                    method_setImplementation(m, newIMP)
+                }
+            }
+        }
+
+        if let feedCls = NSClassFromString("AWEFeedTableViewController") {
+            let sel = NSSelectorFromString("setTabbarSnapshotView:")
+            if let m = class_getInstanceMethod(feedCls, sel),
+               method_getNumberOfArguments(m) == 3,
+               let enc = method_getTypeEncoding(m) {
+                let orig = unsafeBitCast(method_getImplementation(m), to: LKChromeObjSetterIMP.self)
+                LKBottomChromeHookState.shared.registerSnapshotSetter(orig)
+                let newIMP = unsafeBitCast(lkSnapshotSetterC, to: IMP.self)
+                if !class_addMethod(feedCls, sel, newIMP, enc) {
+                    method_setImplementation(m, newIMP)
+                }
+            }
         }
     }
 

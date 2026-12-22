@@ -72,6 +72,8 @@ private struct LKClassOrigIMPs {
     var setHidden: LKSetBoolIMP?
     var setUserInteractionEnabled: LKSetBoolIMP?
     var hitTest: LKHitTestIMP?
+    var didMoveToWindow: (@convention(c) (UnsafeRawPointer, Selector) -> Void)?
+    var layoutSubviews: (@convention(c) (UnsafeRawPointer, Selector) -> Void)?
 }
 
 /// Zero-ARC raw state read by plain `@convention(c)` method implementations installed on the single
@@ -205,6 +207,27 @@ private final class LKShieldRawState: @unchecked Sendable {
         }
         return orig?(objPtr, sel, point, eventPtr)
     }
+
+    private static let setAlphaSel = Selector(("setAlpha:"))
+    private static let setHiddenSel = Selector(("setHidden:"))
+    private static let setUESel = Selector(("setUserInteractionEnabled:"))
+
+    func handleBarLifecycle(_ objPtr: UnsafeRawPointer, _ sel: Selector, isLayout: Bool) {
+        os_unfair_lock_lock(lock)
+        let imps = lookupOrigIMPLocked(for: objPtr)
+        let orig = isLayout ? imps?.layoutSubviews : imps?.didMoveToWindow
+        let shouldLock = isSuppressing && bypassDepth == 0 && objPtr != alignedPtr
+        let setAlpha = imps?.setAlpha
+        let setHidden = imps?.setHidden
+        let setUE = imps?.setUserInteractionEnabled
+        os_unfair_lock_unlock(lock)
+        orig?(objPtr, sel)
+        if shouldLock {
+            setAlpha?(objPtr, Self.setAlphaSel, LKShieldTarget.locked.alpha)
+            setHidden?(objPtr, Self.setHiddenSel, LKShieldTarget.locked.hidden)
+            setUE?(objPtr, Self.setUESel, LKShieldTarget.locked.interaction)
+        }
+    }
 }
 
 private let lkShieldSetAlphaC: LKSetCGFloatIMP = { objPtr, sel, requested in
@@ -223,6 +246,16 @@ private let lkShieldHitTestC: LKHitTestIMP = { objPtr, sel, point, eventPtr in
     LKShieldRawState.shared.handleHitTest(objPtr, sel, point, eventPtr)
 }
 
+private typealias LKVoidObjSelIMP = @convention(c) (UnsafeRawPointer, Selector) -> Void
+
+private let lkShieldDidMoveToWindowC: LKVoidObjSelIMP = { objPtr, sel in
+    LKShieldRawState.shared.handleBarLifecycle(objPtr, sel, isLayout: false)
+}
+
+private let lkShieldLayoutSubviewsC: LKVoidObjSelIMP = { objPtr, sel in
+    LKShieldRawState.shared.handleBarLifecycle(objPtr, sel, isLayout: true)
+}
+
 /// Targeted, single-class Objective-C runtime shield that permanently suppresses the host tab bar view
 /// (class-level, so recreated bar instances stay locked too) and its center `+` publish control while
 /// LuminaKit's Liquid Glass dock is active. Zero private Apple APIs, zero global `UIView` mutation, zero ARC hooks.
@@ -237,6 +270,9 @@ public final class LKHostTabBarSuppressor {
     public private(set) var isBlockingHitTest: Bool = false
     public private(set) var isInAlignedTouchWindow: Bool = false
 
+    private let additionalBars = NSHashTable<UIView>.weakObjects()
+    private let additionalCenterControls = NSHashTable<UIControl>.weakObjects()
+
     private var alignedWindowGeneration: Int = 0
     private var savedTransform: CGAffineTransform = .identity
 
@@ -249,6 +285,15 @@ public final class LKHostTabBarSuppressor {
     private var isEnforcing = false
 
     private init() {}
+
+    public var diagnosticSummary: String {
+        let extra = additionalBars.allObjects.count
+        guard let bar = suppressedBar else {
+            return "sup=\(isSuppressing ? 1 : 0)(bar=nil,extra=\(extra))"
+        }
+        let parentName = bar.superview.map { String(describing: type(of: $0)) } ?? "nil"
+        return "sup=\(isSuppressing ? 1 : 0)(cls=\(String(describing: type(of: bar))),a=\(String(format: "%.2f", bar.alpha)),hid=\(bar.isHidden ? 1 : 0),la=\(String(format: "%.2f", bar.layer.opacity)),lhid=\(bar.layer.isHidden ? 1 : 0),extra=\(extra),par=\(parentName))"
+    }
 
     private static func pointer(of view: UIView) -> UnsafeRawPointer {
         UnsafeRawPointer(Unmanaged.passUnretained(view).toOpaque())
@@ -283,11 +328,40 @@ public final class LKHostTabBarSuppressor {
         keepCenterControlDisabled()
     }
 
+    /// Suppresses any duplicate/secondary host tab bar instances found in the window hierarchy
+    /// (e.g. transition copies or per-tab recreated `AWENormalModeTabBar` views).
+    public func suppressAdditionalBar(_ bar: UIView) {
+        guard bar !== suppressedBar else { return }
+        installShieldIfNeeded(on: bar)
+        additionalBars.add(bar)
+        guard isSuppressing else { return }
+        applyTarget(to: bar, target: .locked)
+    }
+
+    public func suppressAdditionalCenterControl(_ control: UIControl?) {
+        guard let control, control !== suppressedCenterControl else { return }
+        additionalCenterControls.add(control)
+        if isSuppressing {
+            control.alpha = 0.0
+            control.isHidden = true
+            control.isUserInteractionEnabled = false
+        }
+    }
+
     private func applyTarget(to bar: UIView, target: LKShieldTarget) {
         withProgrammaticBypass {
             bar.alpha = target.alpha
             bar.isHidden = target.hidden
             bar.isUserInteractionEnabled = target.interaction
+            if target == .locked {
+                bar.layer.removeAnimation(forKey: "opacity")
+                bar.layer.removeAnimation(forKey: "hidden")
+                bar.layer.opacity = 0.0
+                bar.layer.isHidden = true
+            } else {
+                bar.layer.opacity = Float(target.alpha)
+                bar.layer.isHidden = target.hidden
+            }
         }
     }
 
@@ -311,17 +385,33 @@ public final class LKHostTabBarSuppressor {
     }
 
     private func keepCenterControlDisabled() {
-        guard isSuppressing, let control = suppressedCenterControl else { return }
-        guard control.alpha != 0.0 || !control.isHidden || control.isUserInteractionEnabled else { return }
+        guard isSuppressing else { return }
         isEnforcing = true
-        control.alpha = 0.0
-        control.isHidden = true
-        control.isUserInteractionEnabled = false
+        if let control = suppressedCenterControl {
+            if control.alpha != 0.0 || !control.isHidden || control.isUserInteractionEnabled {
+                control.alpha = 0.0
+                control.isHidden = true
+                control.isUserInteractionEnabled = false
+            }
+        }
+        for control in additionalCenterControls.allObjects {
+            if control.alpha != 0.0 || !control.isHidden || control.isUserInteractionEnabled {
+                control.alpha = 0.0
+                control.isHidden = true
+                control.isUserInteractionEnabled = false
+            }
+        }
         isEnforcing = false
     }
 
     private func restoreCenterControl() {
         centerObservers.removeAll()
+        for control in additionalCenterControls.allObjects {
+            control.alpha = 1.0
+            control.isHidden = false
+            control.isUserInteractionEnabled = true
+        }
+        additionalCenterControls.removeAllObjects()
         guard let control = suppressedCenterControl else { return }
         control.alpha = savedCenterAlpha
         control.isHidden = savedCenterHidden
@@ -363,7 +453,7 @@ public final class LKHostTabBarSuppressor {
     private func enforceFromObserver() {
         guard isSuppressing, !isEnforcing, let bar = suppressedBar else { return }
         let target = LKShieldTarget.resolve(isAlignedInstance: isInAlignedTouchWindow)
-        guard bar.alpha != target.alpha || bar.isHidden != target.hidden else { return }
+        guard bar.alpha != target.alpha || bar.isHidden != target.hidden || bar.layer.opacity != Float(target.alpha) || bar.layer.isHidden != target.hidden else { return }
         isEnforcing = true
         applyTarget(to: bar, target: target)
         isEnforcing = false
@@ -426,9 +516,21 @@ public final class LKHostTabBarSuppressor {
         barObservers.removeAll()
         restoreCenterControl()
 
+        let extraSnapshot = additionalBars.allObjects
+        additionalBars.removeAllObjects()
+
         guard let bar = suppressedBar else {
             isSuppressing = false
             isBlockingHitTest = false
+            withProgrammaticBypass {
+                for extra in extraSnapshot {
+                    extra.alpha = 1.0
+                    extra.isHidden = false
+                    extra.isUserInteractionEnabled = true
+                    extra.layer.opacity = 1.0
+                    extra.layer.isHidden = false
+                }
+            }
             return
         }
         let restoreAlpha = req.alpha > 0.02 ? req.alpha : 1.0
@@ -442,7 +544,16 @@ public final class LKHostTabBarSuppressor {
             bar.alpha = restoreAlpha
             bar.isHidden = req.hidden
             bar.isUserInteractionEnabled = req.interaction
+            bar.layer.opacity = Float(restoreAlpha)
+            bar.layer.isHidden = req.hidden
             bar.transform = restoreTransform
+            for extra in extraSnapshot {
+                extra.alpha = 1.0
+                extra.isHidden = false
+                extra.isUserInteractionEnabled = true
+                extra.layer.opacity = 1.0
+                extra.layer.isHidden = false
+            }
         }
     }
 
@@ -461,9 +572,14 @@ public final class LKHostTabBarSuppressor {
             return true
         }
         keepCenterControlDisabled()
+        for extra in additionalBars.allObjects where extra !== bar {
+            if extra.alpha != 0.0 || !extra.isHidden || extra.isUserInteractionEnabled || extra.layer.opacity != 0.0 || !extra.layer.isHidden {
+                applyTarget(to: extra, target: .locked)
+            }
+        }
         if isInAlignedTouchWindow { return false }
         let target = LKShieldTarget.locked
-        if bar.alpha != target.alpha || bar.isHidden != target.hidden || bar.isUserInteractionEnabled != target.interaction {
+        if bar.alpha != target.alpha || bar.isHidden != target.hidden || bar.isUserInteractionEnabled != target.interaction || bar.layer.opacity != 0.0 || !bar.layer.isHidden {
             applyTarget(to: bar, target: target)
         }
         return false
@@ -471,8 +587,12 @@ public final class LKHostTabBarSuppressor {
 
     // MARK: - Single-Class Pure C-IMP Installation
 
-    /// KVO subclasses (`NSKVONotifying_*`) are dynamic and may vanish; always hook the real host class.
+    /// KVO subclasses (`NSKVONotifying_*`) are dynamic and may vanish; always hook the real base host class
+    /// (`AWENormalModeTabBar` when applicable) to prevent subclass double-hook recursion.
     private static func realClass(of bar: UIView) -> AnyClass {
+        if let aweBarClass = NSClassFromString("AWENormalModeTabBar"), bar.isKind(of: aweBarClass) {
+            return aweBarClass
+        }
         var cls: AnyClass = type(of: bar)
         while String(cString: class_getName(cls)).hasPrefix("NSKVONotifying_"),
               let sup = class_getSuperclass(cls) {
@@ -522,6 +642,24 @@ public final class LKHostTabBarSuppressor {
             orig.hitTest = unsafeBitCast(method_getImplementation(m), to: LKHitTestIMP.self)
             let newIMP = unsafeBitCast(lkShieldHitTestC, to: IMP.self)
             if !class_addMethod(barClass, hitSel, newIMP, enc) {
+                method_setImplementation(m, newIMP)
+            }
+        }
+
+        let moveSel = #selector(UIView.didMoveToWindow)
+        if let m = class_getInstanceMethod(barClass, moveSel), let enc = method_getTypeEncoding(m) {
+            orig.didMoveToWindow = unsafeBitCast(method_getImplementation(m), to: LKVoidObjSelIMP.self)
+            let newIMP = unsafeBitCast(lkShieldDidMoveToWindowC, to: IMP.self)
+            if !class_addMethod(barClass, moveSel, newIMP, enc) {
+                method_setImplementation(m, newIMP)
+            }
+        }
+
+        let layoutSel = #selector(UIView.layoutSubviews)
+        if let m = class_getInstanceMethod(barClass, layoutSel), let enc = method_getTypeEncoding(m) {
+            orig.layoutSubviews = unsafeBitCast(method_getImplementation(m), to: LKVoidObjSelIMP.self)
+            let newIMP = unsafeBitCast(lkShieldLayoutSubviewsC, to: IMP.self)
+            if !class_addMethod(barClass, layoutSel, newIMP, enc) {
                 method_setImplementation(m, newIMP)
             }
         }
