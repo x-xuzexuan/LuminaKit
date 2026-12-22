@@ -73,6 +73,7 @@ var packageTargets: [Target] = [
             "HostBridge",
             "CustomBackdrop",
             "LiquidGlassDock",
+            "LuminaSettingsUI",
             "FloatingDMNotification",
             "ChatRoomCanvas",
         ],

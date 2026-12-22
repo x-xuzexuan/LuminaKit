@@ -4,6 +4,7 @@ import XCTest
 @testable import HostBridge
 @testable import CustomBackdrop
 @testable import LiquidGlassDock
+@testable import LuminaSettingsUI
 
 final class M2HostAndSettingsTests: XCTestCase {
 
@@ -611,5 +612,40 @@ final class M2HostAndSettingsTests: XCTestCase {
         XCTAssertEqual(LKNativeDockBadgeFormatter.badgeString(count: 0, hasDot: true), "")
         XCTAssertEqual(LKNativeDockBadgeFormatter.badgeString(count: 7, hasDot: true), "7")
         XCTAssertEqual(LKNativeDockBadgeFormatter.badgeString(count: 120, hasDot: false), "99+")
+    }
+
+    func testDouyin4160SettingsEntryFormattingConfigAndMenuSearch() throws {
+        // Version badge formatting matches clean `vX.Y.Z` style.
+        XCTAssertEqual(LKSettingsEntryFormatting.shortVersionBadge(from: "0.2.10-m2"), "v0.2.10")
+        XCTAssertEqual(LKSettingsEntryFormatting.shortVersionBadge(from: "v1.1.3"), "v1.1.3")
+        XCTAssertEqual(LKSettingsEntryFormatting.shortVersionBadge(from: "   "), "v0.0.0")
+
+        // Card inset clamping.
+        XCTAssertEqual(LKSettingsEntryFormatting.sanitizedCardInset(nil), 16)
+        XCTAssertEqual(LKSettingsEntryFormatting.sanitizedCardInset(2), 16)
+        XCTAssertEqual(LKSettingsEntryFormatting.sanitizedCardInset(20), 20)
+        XCTAssertEqual(LKSettingsEntryFormatting.sanitizedCardInset(80), 16)
+
+        // New floating-pill config flag defaults to false and decodes safely from older JSON.
+        XCTAssertFalse(LuminaConfig.default.showFloatingSettingsPill)
+        let decoded = try JSONDecoder().decode(LuminaConfig.self, from: Data("{}".utf8))
+        XCTAssertFalse(decoded.showFloatingSettingsPill)
+
+        // Settings detail controller is fail-closed excluded so floating dock stays hidden.
+        XCTAssertTrue(LKHostSceneClassifier.isExcludedClass("LKSettingsDetailViewController"))
+
+        // Menu catalog & live search filtering.
+        let allSections = LKSettingsMenuCatalog.filteredSections(query: "")
+        XCTAssertEqual(allSections.map(\.title), ["视觉与美化", "诊断与维护"])
+        XCTAssertTrue(allSections.flatMap(\.items).contains { $0.id == .liquidGlass && $0.isAvailable })
+        XCTAssertTrue(allSections.flatMap(\.items).contains { $0.id == .insStyleZone && $0.badgeText == "暂未开放" })
+
+        let glassHits = LKSettingsMenuCatalog.filteredSections(query: "透明").flatMap(\.items)
+        XCTAssertEqual(glassHits.map(\.id), [.liquidGlass])
+
+        let wallpaperHits = LKSettingsMenuCatalog.filteredSections(query: "WALLPAPER").flatMap(\.items)
+        XCTAssertEqual(wallpaperHits.map(\.id), [.backdropAndAppearance])
+
+        XCTAssertTrue(LKSettingsMenuCatalog.filteredSections(query: "不存在的条目xyz").isEmpty)
     }
 }

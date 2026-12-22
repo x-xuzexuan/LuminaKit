@@ -155,7 +155,7 @@ public final class LKHostLifecycleObserver {
         guard isInstalled else { return }
         let cls = NSStringFromClass(type(of: vc))
         // Ignore LuminaKit's own Settings sheet, native dock VC, and system photo picker.
-        if cls.contains("LuminaSettingsViewController") || cls.contains("PHPicker") || cls.contains("LKNativeDock") {
+        if cls.contains("LuminaSettingsViewController") || cls.contains("LKSettingsDetail") || cls.contains("PHPicker") || cls.contains("LKNativeDock") {
             return
         }
         scheduleInspection()
@@ -181,7 +181,7 @@ public final class LKHostLifecycleObserver {
         let rawTopVC = window?.rootViewController.flatMap { topVisibleViewController(from: $0) }
         if let rawTopVC {
             let cls = NSStringFromClass(type(of: rawTopVC))
-            if cls.contains("LuminaSettingsViewController") || cls.contains("PHPicker") || cls.contains("LKNativeDock") {
+            if cls.contains("LuminaSettingsViewController") || cls.contains("LKSettingsDetail") || cls.contains("PHPicker") || cls.contains("LKNativeDock") {
                 return
             }
         }

@@ -175,6 +175,7 @@ public enum LKHostSceneClassifier {
         "sfsafari",
         "skstore",
         "luminasettings",
+        "lksettingsdetail",
         "motiondemo",
         "login",
         "signin",

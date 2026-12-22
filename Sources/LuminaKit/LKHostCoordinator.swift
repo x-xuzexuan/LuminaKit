@@ -73,7 +73,11 @@ public final class LKHostCoordinator {
         }
 
         let hooked = lifecycle.installIfAllowed()
-        logger.info("LuminaKit M2 HostCoordinator started (lifecycleHooked=\(hooked, privacy: .public))")
+        LKHostSettingsEntryInjector.shared.onOpenSettings = { [weak self] hostSettingsVC in
+            self?.openUnifiedSettings(from: hostSettingsVC)
+        }
+        let settingsEntryHooked = LKHostSettingsEntryInjector.shared.installIfAvailable()
+        logger.info("LuminaKit M2 HostCoordinator started (lifecycleHooked=\(hooked, privacy: .public), settingsEntryHooked=\(settingsEntryHooked, privacy: .public))")
     }
 
     // MARK: - Wiring
@@ -481,6 +485,12 @@ public final class LKHostCoordinator {
         isSettingsPresented: Bool
     ) -> Bool {
         guard !isSettingsPresented else { return false }
+        // Hide the floating `功能` pill by default once the native Douyin Settings entry is installed.
+        // Keep it visible automatically if the user opts in or if the host Settings class was unavailable.
+        let showPillPreference = configStore.config.showFloatingSettingsPill
+        if !showPillPreference && LKHostSettingsEntryInjector.shared.isInstalled {
+            return false
+        }
         if scope == .chatRoom || scope == .profileOther {
             return false
         }
@@ -513,6 +523,27 @@ public final class LKHostCoordinator {
             let style = window?.windowScene?.traitCollection.userInterfaceStyle ?? .dark
             return style == .light ? .light : .dark
         }
+    }
+
+    public func openUnifiedSettings(from hostSettingsVC: UIViewController) {
+        if let nav = hostSettingsVC.navigationController {
+            let settingsVC = LuminaSettingsViewController(
+                configStore: configStore,
+                wallpaperStore: wallpaperStore,
+                diagnosticProvider: { [weak self] in
+                    self?.lifecycle.diagnosticSnapshot ?? LKHostDiagnosticSnapshot()
+                }
+            )
+            settingsVC.onDidDismiss = { [weak self] in
+                self?.handleSettingsDismissed()
+            }
+            // Hide dock cleanly before pushing onto Douyin's Settings navigation stack.
+            dockView.setDockBarVisible(false)
+            dockView.setSettingsPillVisible(false)
+            nav.pushViewController(settingsVC, animated: true)
+            return
+        }
+        presentUnifiedSettings()
     }
 
     public func presentUnifiedSettings() {

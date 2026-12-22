@@ -222,6 +222,8 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
     public var dockRenderStyle: DockRenderStyle
     public var dockShowLabels: Bool
     public var dockAutoHideOnScroll: Bool
+    /// Optional floating `功能` pill overlay; defaults to `false` now that the native Douyin Settings entry is installed.
+    public var showFloatingSettingsPill: Bool
     public var backdropMasterEnabled: Bool
     public var messagesCanvasEnabled: Bool
     public var chatRoomCanvasEnabled: Bool
@@ -245,6 +247,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         case dockRenderStyle
         case dockShowLabels
         case dockAutoHideOnScroll
+        case showFloatingSettingsPill
         case backdropMasterEnabled
         case messagesCanvasEnabled
         case chatRoomCanvasEnabled
@@ -266,6 +269,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         dockRenderStyle: DockRenderStyle = .nativeUITabBar,
         dockShowLabels: Bool = true,
         dockAutoHideOnScroll: Bool = true,
+        showFloatingSettingsPill: Bool = false,
         backdropMasterEnabled: Bool = true,
         messagesCanvasEnabled: Bool = true,
         chatRoomCanvasEnabled: Bool = true,
@@ -285,6 +289,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.dockRenderStyle = dockRenderStyle
         self.dockShowLabels = dockShowLabels
         self.dockAutoHideOnScroll = dockAutoHideOnScroll
+        self.showFloatingSettingsPill = showFloatingSettingsPill
         self.backdropMasterEnabled = backdropMasterEnabled
         self.messagesCanvasEnabled = messagesCanvasEnabled
         self.chatRoomCanvasEnabled = chatRoomCanvasEnabled
@@ -307,6 +312,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.dockRenderStyle = try c.decodeIfPresent(DockRenderStyle.self, forKey: .dockRenderStyle) ?? .nativeUITabBar
         self.dockShowLabels = try c.decodeIfPresent(Bool.self, forKey: .dockShowLabels) ?? true
         self.dockAutoHideOnScroll = try c.decodeIfPresent(Bool.self, forKey: .dockAutoHideOnScroll) ?? true
+        self.showFloatingSettingsPill = try c.decodeIfPresent(Bool.self, forKey: .showFloatingSettingsPill) ?? false
         self.backdropMasterEnabled = try c.decodeIfPresent(Bool.self, forKey: .backdropMasterEnabled) ?? true
         self.messagesCanvasEnabled = try c.decodeIfPresent(Bool.self, forKey: .messagesCanvasEnabled) ?? true
         self.chatRoomCanvasEnabled = try c.decodeIfPresent(Bool.self, forKey: .chatRoomCanvasEnabled) ?? true
