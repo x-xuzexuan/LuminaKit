@@ -97,6 +97,9 @@ public final class LKHostCoordinator {
                 }
             }
         }
+        dockView.shouldUseAlignedTouchFallback = { [weak self] kind in
+            self?.lifecycle.tabBarAdapter.shouldUseAlignedTouchFallback(for: kind) ?? false
+        }
         dockView.resolveAlignedTabTouchTarget = { [weak self] kind, windowPoint, window, event in
             self?.lifecycle.tabBarAdapter.prepareAlignedDirectTabTouch(
                 for: kind,
@@ -196,8 +199,9 @@ public final class LKHostCoordinator {
         let activeModalVC = presentedSettingsVC ?? window.flatMap { topmostPresentedVC(from: $0.rootViewController) }
 
         // Instant zero-restart rollback when masterEnabled == false:
-        // restore host tab bar & all cleared backgrounds, keeping only the compact `功能` pill to re-enable.
+        // restore host tab bar, feed media frames/masks & all cleared backgrounds, keeping only the compact `功能` pill.
         if !config.masterEnabled {
+            LKHostFeedPresentationController.shared.setEnabled(false, window: window)
             backdropManager.detachAndRestore()
             lifecycle.tabBarAdapter.restoreHostTabBarIfNeeded()
             if let window {
@@ -245,14 +249,30 @@ public final class LKHostCoordinator {
 
         ensureDockMounted(in: window, modalVC: activeModalVC)
 
-        let isRootTabScreen = (scope == .homeFeed || scope == .messages || scope == .profileSelf)
-            || (scope == .other && tabSnapshot.selectedTab == .friends && !isPushedOrModal(leafVC))
+        let isExcludedScreen: Bool = {
+            var cursor = leafVC
+            var hops = 0
+            while let current = cursor, hops < 10 {
+                if LKHostSceneClassifier.isExcludedClass(NSStringFromClass(type(of: current))) {
+                    return true
+                }
+                cursor = current.parent
+                hops += 1
+            }
+            return false
+        }()
         let shouldSuppressHostBar = LKHostBarSuppressionPolicy.shouldSuppressHostTabBar(
             masterEnabled: config.masterEnabled,
             glassDockEnabled: config.glassDockEnabled,
             isHostBarBound: tabSnapshot.mode.isBound
         )
-        let shouldShowDock = shouldSuppressHostBar && isRootTabScreen
+        let shouldShowDock = LKDockVisibilityPolicy.shouldShowDock(
+            shouldSuppressHostBar: shouldSuppressHostBar,
+            scope: scope,
+            selectedTab: tabSnapshot.selectedTab,
+            isPushedOrModal: isPushedOrModal(leafVC),
+            isExcludedScreen: isExcludedScreen
+        )
 
         // Keep the host bar permanently suppressed even while modals/Camera/pushed pages sit above it,
         // so dismissing Camera never flashes the native 5-slot bar back onto screen!
@@ -261,6 +281,14 @@ public final class LKHostCoordinator {
         } else {
             lifecycle.tabBarAdapter.restoreHostTabBarIfNeeded()
         }
+
+        // Extend vertical feed media & clear bottom black bar / blur slabs / snapshots behind Liquid Glass.
+        let shouldExpandFeed = LKFeedPresentationPolicy.shouldExpandMedia(
+            masterEnabled: config.masterEnabled,
+            glassDockEnabled: config.glassDockEnabled,
+            layoutMode: config.homePortraitLayoutMode
+        )
+        LKHostFeedPresentationController.shared.setEnabled(shouldExpandFeed, window: window)
 
         if shouldShowDock {
             dockView.setRenderStyle(config.dockRenderStyle)
@@ -271,7 +299,9 @@ public final class LKHostCoordinator {
             }
             dockView.setBadges(
                 friends: tabSnapshot.friendsUnreadCount,
-                messages: tabSnapshot.messagesUnreadCount
+                messages: tabSnapshot.messagesUnreadCount,
+                friendsHasDot: tabSnapshot.friendsHasDot,
+                messagesHasDot: tabSnapshot.messagesHasDot
             )
             dockView.updateBottomPolarity(backdropDecision.zonePolarity.bottomDock)
             if !config.dockAutoHideOnScroll {

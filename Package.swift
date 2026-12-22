@@ -72,6 +72,7 @@ var packageTargets: [Target] = [
             "LKGlassKit",
             "HostBridge",
             "CustomBackdrop",
+            "LiquidGlassDock",
             "FloatingDMNotification",
             "ChatRoomCanvas",
         ],

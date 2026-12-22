@@ -20,8 +20,11 @@ public final class LKLiquidGlassDockView: UIView {
     public var onTapSettings: (() -> Void)?
     public var onDiagnosticEvent: ((String) -> Void)?
 
-    /// Coordinate-aligned native `UITouch` redirect hook used when a host tab is backed by a
-    /// `UITapGestureRecognizer` or custom responder instead of a real target-action `UIControl`.
+    /// Optional predicate deciding whether to divert touches for a specific tab away from Apple's native
+    /// `UITabBar` to `resolveAlignedTabTouchTarget` (only enabled automatically if programmatic dispatch fails).
+    public var shouldUseAlignedTouchFallback: ((LKHostTabKind) -> Bool)?
+    /// Coordinate-aligned native `UITouch` redirect hook used only as a fallback when a host tab has
+    /// neither a `UIControl` target, `UICollectionView`, `UITabBarController`, button-owned tap GR, nor `accessibilityActivate`.
     public var resolveAlignedTabTouchTarget: ((LKHostTabKind, CGPoint, UIWindow, UIEvent?) -> UIView?)?
     public var onDirectTabTouchForwarded: ((LKHostTabKind) -> Void)?
     public var resolveDirectSearchTouchTarget: (() -> UIView?)?
@@ -50,10 +53,13 @@ public final class LKLiquidGlassDockView: UIView {
 
     // True native iOS 26/27 UITabBarController Liquid Glass dock (primary mode on iOS 26+).
     private var nativeDockControllerStorage: AnyObject?
+    private var isNativeAppearanceActive = false
     private var requestedRenderStyle: DockRenderStyle = .nativeUITabBar
     private var showsLabels: Bool = true
     private var lastFriendsBadge: Int = 0
     private var lastMessagesBadge: Int = 0
+    private var lastFriendsHasDot: Bool = false
+    private var lastMessagesHasDot: Bool = false
 
     public var isUsingNativeUITabBar: Bool {
         if #available(iOS 26.0, *), requestedRenderStyle == .nativeUITabBar {
@@ -105,9 +111,9 @@ public final class LKLiquidGlassDockView: UIView {
         }
 
         // 2. Native iOS 26/27 UITabBarController mode: genuine system Liquid Glass capsule + UISearchTab.
-        //    For gesture-driven custom host bars (`gr=2..3`, zero UIControl, lazy TabVC count=1),
-        //    route hardware touches directly into the coordinate-aligned host slot (or Search button)
-        //    while sliding the native Liquid Glass selection pill cleanly in sync!
+        //    Pass hardware touches straight through to Apple's `UITabBar` by default so the real lifting
+        //    droplet lens, finger-drag scrubbing across tabs, optical refraction, and elastic spring settle
+        //    work 100% natively! Only divert to aligned host redirection if programmatic dispatch actually missed.
         if #available(iOS 26.0, *), requestedRenderStyle == .nativeUITabBar,
            let nativeVC = nativeDockControllerStorage as? LKNativeDockTabBarController,
            !nativeVC.view.isHidden, nativeVC.view.alpha > 0.01 {
@@ -116,26 +122,24 @@ public final class LKLiquidGlassDockView: UIView {
                let hit = nativeVC.view.hitTest(pInNative, with: event) {
                 let hitClass = String(describing: type(of: hit))
                 let isWrapper = hit === nativeVC.view
+                    || hit === nativeVC.tabBar
                     || hit === nativeVC.selectedViewController?.viewIfLoaded
                     || hitClass.contains("TransitionView")
                     || hitClass.contains("WrapperView")
-                if !isWrapper && (hit.isDescendant(of: nativeVC.tabBar) || pInNative.y >= nativeVC.tabBar.frame.minY - 8) {
+                if !isWrapper && hit.isDescendant(of: nativeVC.tabBar) {
                     let pInTabBar = convert(point, to: nativeVC.tabBar)
                     if let zone = LKNativeDockSlotGeometry.classify(pointX: pInTabBar.x, barWidth: nativeVC.tabBar.bounds.width) {
                         switch zone {
                         case .search:
-                            // Always route Search through the native UISearchTab -> `onTapSearch` -> host search trigger.
-                            // (Returning a host view located at the TOP of the screen as the touch target made its
-                            // tap recognizers fail because the finger is outside that view's bounds.)
                             return hit
                         case .tab(let idx):
                             if let kind = LKHostTabKind(rawValue: idx),
+                               shouldUseAlignedTouchFallback?(kind) == true,
                                let window,
                                let alignedHostView = resolveAlignedTabTouchTarget?(kind, convert(point, to: window), window, event) {
                                 let ts = event?.timestamp ?? CACurrentMediaTime()
                                 if abs(ts - lastRedirectEventTimestamp) > 0.06 {
                                     lastRedirectEventTimestamp = ts
-                                    // Mutate UITabBarController.selectedTab asynchronously outside UIWindow.hitTest!
                                     DispatchQueue.main.async { [weak self] in
                                         guard let self else { return }
                                         self.setSelectedTab(kind, animated: true)
@@ -147,8 +151,9 @@ public final class LKLiquidGlassDockView: UIView {
                             return hit
                         }
                     }
-                    // Gap between capsule and Search circle: pass straight through to feed video (never `[+]`).
-                    return nil
+                    // Allow native droplet drag/hit inside real UITabBar button subviews even if slightly
+                    // outside nominal capsule estimates, while rejecting empty full-width bar containers.
+                    return hit.bounds.width < nativeVC.tabBar.bounds.width * 0.9 ? hit : nil
                 }
             }
             return nil
@@ -212,13 +217,20 @@ public final class LKLiquidGlassDockView: UIView {
         updateTabVisuals(animated: animated && changed)
     }
 
-    public func setBadges(friends: Int, messages: Int) {
+    public func setBadges(friends: Int, messages: Int, friendsHasDot: Bool = false, messagesHasDot: Bool = false) {
         lastFriendsBadge = max(0, friends)
         lastMessagesBadge = max(0, messages)
+        lastFriendsHasDot = friendsHasDot
+        lastMessagesHasDot = messagesHasDot
         friendsBadge.setCount(lastFriendsBadge)
         messagesBadge.setCount(lastMessagesBadge)
         if #available(iOS 26.0, *), let nativeVC = nativeDockControllerStorage as? LKNativeDockTabBarController {
-            nativeVC.setBadges(friends: lastFriendsBadge, messages: lastMessagesBadge)
+            nativeVC.setBadges(
+                friends: lastFriendsBadge,
+                messages: lastMessagesBadge,
+                friendsHasDot: lastFriendsHasDot,
+                messagesHasDot: lastMessagesHasDot
+            )
         }
     }
 
@@ -249,8 +261,18 @@ public final class LKLiquidGlassDockView: UIView {
         dockMergeContainer.isHidden = !isDockBarVisible || useNative
         dockMergeContainer.isUserInteractionEnabled = isDockBarVisible && !useNative
         if #available(iOS 26.0, *), let nativeVC = nativeDockControllerStorage as? LKNativeDockTabBarController {
-            nativeVC.view.isHidden = !isDockBarVisible || !useNative
-            nativeVC.view.isUserInteractionEnabled = isDockBarVisible && useNative
+            let showNative = isDockBarVisible && useNative
+            nativeVC.view.isHidden = !showNative
+            nativeVC.view.isUserInteractionEnabled = showNative
+            if showNative && !isNativeAppearanceActive {
+                isNativeAppearanceActive = true
+                nativeVC.beginAppearanceTransition(true, animated: false)
+                nativeVC.endAppearanceTransition()
+            } else if !showNative && isNativeAppearanceActive {
+                isNativeAppearanceActive = false
+                nativeVC.beginAppearanceTransition(false, animated: false)
+                nativeVC.endAppearanceTransition()
+            }
         }
     }
 
@@ -270,16 +292,27 @@ public final class LKLiquidGlassDockView: UIView {
             self?.onDiagnosticEvent?(msg)
         }
         nativeVC.view.translatesAutoresizingMaskIntoConstraints = false
+        nativeVC.view.clipsToBounds = false
+        nativeVC.tabBar.clipsToBounds = false
         nativeVC.setSelectedKind(selectedTab)
-        nativeVC.setBadges(friends: lastFriendsBadge, messages: lastMessagesBadge)
+        nativeVC.setBadges(
+            friends: lastFriendsBadge,
+            messages: lastMessagesBadge,
+            friendsHasDot: lastFriendsHasDot,
+            messagesHasDot: lastMessagesHasDot
+        )
         nativeVC.applyPolarity(bottomPolarity)
 
         insertSubview(nativeVC.view, belowSubview: settingsPillButton)
+        let minHeight = nativeVC.view.heightAnchor.constraint(greaterThanOrEqualToConstant: 128)
+        let preferredTop = nativeVC.view.topAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -104)
+        preferredTop.priority = .defaultHigh
         NSLayoutConstraint.activate([
             nativeVC.view.leadingAnchor.constraint(equalTo: leadingAnchor),
             nativeVC.view.trailingAnchor.constraint(equalTo: trailingAnchor),
             nativeVC.view.bottomAnchor.constraint(equalTo: bottomAnchor),
-            nativeVC.view.heightAnchor.constraint(equalToConstant: 128),
+            minHeight,
+            preferredTop,
         ])
         nativeDockControllerStorage = nativeVC
     }

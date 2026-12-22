@@ -3,6 +3,7 @@ import XCTest
 @testable import LKGlassKit
 @testable import HostBridge
 @testable import CustomBackdrop
+@testable import LiquidGlassDock
 
 final class M2HostAndSettingsTests: XCTestCase {
 
@@ -431,5 +432,184 @@ final class M2HostAndSettingsTests: XCTestCase {
                 messagesCenterX: 275
             )
         )
+    }
+
+    // MARK: - M2.9 Fullscreen Feed Presentation, Native Touch Routing & Dock Visibility
+
+    func testFeedPresentationPolicyAndViewportMath() {
+        XCTAssertTrue(
+            LKFeedPresentationPolicy.shouldExpandMedia(
+                masterEnabled: true,
+                glassDockEnabled: true,
+                layoutMode: .fullscreenWithBottomGradient
+            )
+        )
+        XCTAssertFalse(
+            LKFeedPresentationPolicy.shouldExpandMedia(
+                masterEnabled: true,
+                glassDockEnabled: true,
+                layoutMode: .safeViewportCard
+            )
+        )
+        XCTAssertFalse(
+            LKFeedPresentationPolicy.shouldExpandMedia(
+                masterEnabled: false,
+                glassDockEnabled: true,
+                layoutMode: .fullscreenWithBottomGradient
+            )
+        )
+
+        let window = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let reservedFeed = CGRect(x: 0, y: 0, width: 393, height: 769) // 83pt legacy tab bar gap
+        let expanded = LKFeedViewportMath.expandedFrameInWindow(
+            currentInWindow: reservedFeed,
+            canvas: window,
+            windowBounds: window,
+            safeAreaTop: 59
+        )
+        XCTAssertEqual(expanded, window)
+
+        // Already fullscreen -> nil (no redundant writes)
+        XCTAssertNil(
+            LKFeedViewportMath.expandedFrameInWindow(
+                currentInWindow: window,
+                canvas: window,
+                windowBounds: window,
+                safeAreaTop: 59
+            )
+        )
+        // Small embedded player or huge gap (> 192pt) -> nil (preserve original layout)
+        XCTAssertNil(
+            LKFeedViewportMath.expandedFrameInWindow(
+                currentInWindow: CGRect(x: 0, y: 0, width: 393, height: 500),
+                canvas: window,
+                windowBounds: window,
+                safeAreaTop: 59
+            )
+        )
+        // Landscape window -> nil
+        XCTAssertNil(
+            LKFeedViewportMath.expandedFrameInWindow(
+                currentInWindow: CGRect(x: 0, y: 0, width: 852, height: 340),
+                canvas: CGRect(x: 0, y: 0, width: 852, height: 393),
+                windowBounds: CGRect(x: 0, y: 0, width: 852, height: 393),
+                safeAreaTop: 0
+            )
+        )
+
+        // Aspect-preserving drawable scaling (TTMetalViewVP)
+        let scaled = LKFeedViewportMath.drawableAspectExpandedFrame(
+            nativeDrawable: CGRect(x: 0, y: 0, width: 393, height: 769),
+            originalContainerHeight: 769,
+            expandedContainerHeight: 852,
+            containerWidth: 393,
+            containerMidX: 196.5
+        )
+        XCTAssertNotNil(scaled)
+        XCTAssertEqual(scaled!.height, 852, accuracy: 0.01)
+        XCTAssertEqual(scaled!.width, 393 * 852 / 769, accuracy: 0.05)
+        XCTAssertEqual(scaled!.midX, 196.5, accuracy: 0.01)
+    }
+
+    func testFeedExclusionsAndLiveInsetProtection() {
+        XCTAssertTrue(LKFeedViewportMath.isExcludedControllerClass("AWESearchResultViewController"))
+        XCTAssertTrue(LKFeedViewportMath.isExcludedControllerClass("AWECommentPanelViewController"))
+        XCTAssertTrue(LKFeedViewportMath.isExcludedControllerClass("AWELiveAudienceViewController"))
+        XCTAssertTrue(LKFeedViewportMath.isExcludedControllerClass("AWEImageBrowserViewController"))
+        XCTAssertTrue(LKFeedViewportMath.isExcludedControllerClass("AWEMixVideoPanelDetailTableViewController", isShowingRelatedMix: true))
+        XCTAssertFalse(LKFeedViewportMath.isExcludedControllerClass("AWEMixVideoPanelDetailTableViewController", isShowingRelatedMix: false))
+        XCTAssertFalse(LKFeedViewportMath.isExcludedControllerClass("AWEFeedTableViewController"))
+
+        XCTAssertTrue(LKFeedViewportMath.isExcludedRouteValue("search_result"))
+        XCTAssertTrue(LKFeedViewportMath.isExcludedRouteValue("co_play_watch"))
+        XCTAssertFalse(LKFeedViewportMath.isExcludedRouteValue("homepage_hot"))
+
+        let streamBounds = CGRect(x: 0, y: 0, width: 393, height: 769)
+        XCTAssertFalse(LKFeedViewportMath.isLivePlayerInset(playerFrame: streamBounds, streamBounds: streamBounds))
+        XCTAssertTrue(LKFeedViewportMath.isLivePlayerInset(playerFrame: CGRect(x: 12, y: 0, width: 369, height: 769), streamBounds: streamBounds))
+    }
+
+    func testDockVisibilityPolicyPreventsDualBarDisappearance() {
+        // Root screen with transient `.other` scope while host bar is bound & suppressed -> keep dock visible!
+        XCTAssertTrue(
+            LKDockVisibilityPolicy.shouldShowDock(
+                shouldSuppressHostBar: true,
+                scope: .other,
+                selectedTab: nil,
+                isPushedOrModal: false,
+                isExcludedScreen: false
+            )
+        )
+        // Pushed detail, modal, chatRoom, profileOther, or excluded screen -> hide dock.
+        XCTAssertFalse(
+            LKDockVisibilityPolicy.shouldShowDock(
+                shouldSuppressHostBar: true,
+                scope: .homeFeed,
+                selectedTab: .home,
+                isPushedOrModal: true,
+                isExcludedScreen: false
+            )
+        )
+        XCTAssertFalse(
+            LKDockVisibilityPolicy.shouldShowDock(
+                shouldSuppressHostBar: true,
+                scope: .other,
+                selectedTab: .home,
+                isPushedOrModal: false,
+                isExcludedScreen: true
+            )
+        )
+        XCTAssertFalse(
+            LKDockVisibilityPolicy.shouldShowDock(
+                shouldSuppressHostBar: true,
+                scope: .chatRoom,
+                selectedTab: .messages,
+                isPushedOrModal: false,
+                isExcludedScreen: false
+            )
+        )
+        XCTAssertFalse(
+            LKDockVisibilityPolicy.shouldShowDock(
+                shouldSuppressHostBar: false,
+                scope: .homeFeed,
+                selectedTab: .home,
+                isPushedOrModal: false,
+                isExcludedScreen: false
+            )
+        )
+    }
+
+    func testDouyinClassRoutingTouchRoutingAndBadgeFormatting() {
+        XCTAssertEqual(
+            LKHostSceneClassifier.classify(LKHostViewSignal(className: "AWEFeedTableViewController")),
+            .homeFeed
+        )
+        XCTAssertEqual(
+            LKHostSceneClassifier.classify(LKHostViewSignal(className: "AWELiveAudienceViewController", selectedRootTab: .home)),
+            .other
+        )
+        XCTAssertEqual(
+            LKHostSceneClassifier.classify(LKHostViewSignal(className: "AWESearchViewController", selectedRootTab: .home)),
+            .other
+        )
+        XCTAssertEqual(
+            LKHostSceneClassifier.classify(LKHostViewSignal(className: "AWEUserHomeViewController", selectedRootTab: .profile, navigationStackDepth: 1)),
+            .profileSelf
+        )
+        XCTAssertEqual(
+            LKHostSceneClassifier.classify(LKHostViewSignal(className: "AWEUserHomeViewController", selectedRootTab: .home, navigationStackDepth: 2, visibleButtonLabels: ["关注", "私信"])),
+            .profileOther
+        )
+
+        // Native touch pipeline stays enabled unless programmatic dispatch actually fails.
+        XCTAssertFalse(LKTabTouchRoutingPolicy.shouldUseAlignedRedirectFallback(hasFailedProgrammaticDispatch: false, isCustomGestureBar: true))
+        XCTAssertTrue(LKTabTouchRoutingPolicy.shouldUseAlignedRedirectFallback(hasFailedProgrammaticDispatch: true, isCustomGestureBar: true))
+        XCTAssertFalse(LKTabTouchRoutingPolicy.shouldUseAlignedRedirectFallback(hasFailedProgrammaticDispatch: true, isCustomGestureBar: false))
+
+        // Badge formatting supports numeric, capped 99+, dot-only, and clear states.
+        XCTAssertNil(LKNativeDockBadgeFormatter.badgeString(count: 0, hasDot: false))
+        XCTAssertEqual(LKNativeDockBadgeFormatter.badgeString(count: 0, hasDot: true), "")
+        XCTAssertEqual(LKNativeDockBadgeFormatter.badgeString(count: 7, hasDot: true), "7")
+        XCTAssertEqual(LKNativeDockBadgeFormatter.badgeString(count: 120, hasDot: false), "99+")
     }
 }

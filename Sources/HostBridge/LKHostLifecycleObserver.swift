@@ -222,7 +222,8 @@ public final class LKHostLifecycleObserver {
             messagesUnreadCount: tabSnapshot.messagesUnreadCount,
             isHostHookInstalled: isInstalled,
             hostSDKInfo: hostSDKSummary,
-            lastActionDiagnostic: tabBarAdapter.lastActionDiagnostic
+            lastActionDiagnostic: tabBarAdapter.lastActionDiagnostic,
+            feedPresentationSummary: LKHostFeedPresentationController.shared.diagnosticSummary
         )
 
         attachPrimaryScrollObserverIfAppropriate(for: leafVC, scope: scope)

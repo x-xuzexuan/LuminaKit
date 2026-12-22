@@ -88,6 +88,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
     public var isHostHookInstalled: Bool
     public var hostSDKInfo: String
     public var lastActionDiagnostic: String
+    public var feedPresentationSummary: String
 
     public init(
         activeScope: SceneScope = .other,
@@ -100,7 +101,8 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         messagesUnreadCount: Int = 0,
         isHostHookInstalled: Bool = false,
         hostSDKInfo: String = "未探测",
-        lastActionDiagnostic: String = "无"
+        lastActionDiagnostic: String = "无",
+        feedPresentationSummary: String = ""
     ) {
         self.activeScope = activeScope
         self.topViewControllerClass = topViewControllerClass
@@ -113,11 +115,13 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         self.isHostHookInstalled = isHostHookInstalled
         self.hostSDKInfo = hostSDKInfo
         self.lastActionDiagnostic = lastActionDiagnostic
+        self.feedPresentationSummary = feedPresentationSummary
     }
 
     public func formattedReport() -> String {
         let tabsDesc = detectedTabLabels.isEmpty ? "无" : detectedTabLabels.joined(separator: " / ")
         let activeTabDesc = selectedTab?.displayTitle ?? "未定位"
+        let feedLine = feedPresentationSummary.isEmpty ? "" : "\n全屏背景清理: \(feedPresentationSummary)"
         return """
         LuminaKit \(LuminaVersion.semanticVersion) [\(LuminaVersion.milestoneTag)]
         生命周期桥接: \(isHostHookInstalled ? "已启用" : "未启用（沙箱/关闭）")
@@ -126,11 +130,39 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         顶层页面类: \(topViewControllerClass)
         底栏适配: \(tabBarAdapterSummary)
         识别标签: \(tabsDesc)（当前: \(activeTabDesc)）
-        绑定细节: \(tabBindingDetails)
+        绑定细节: \(tabBindingDetails)\(feedLine)
         最近操作: \(lastActionDiagnostic)
         动态未读数: 朋友=\(friendsUnreadCount), 消息=\(messagesUnreadCount)
         零音频约束: \(LuminaVersion.zeroAudioEnforced ? "已强制验证" : "异常")
         """
+    }
+}
+
+/// Pure-Swift dock visibility policy preventing dual-bar disappearance on root screens
+/// while keeping the dock hidden on pushed details, modals, and excluded sensitive screens.
+public enum LKDockVisibilityPolicy {
+    public static func shouldShowDock(
+        shouldSuppressHostBar: Bool,
+        scope: SceneScope,
+        selectedTab: LKHostTabKind?,
+        isPushedOrModal: Bool,
+        isExcludedScreen: Bool
+    ) -> Bool {
+        guard shouldSuppressHostBar, !isPushedOrModal, !isExcludedScreen else {
+            return false
+        }
+        switch scope {
+        case .homeFeed, .messages, .profileSelf:
+            return true
+        case .chatRoom, .profileOther:
+            return false
+        case .other:
+            // On a non-modal, non-pushed, non-excluded root screen where the host bar IS bound
+            // and suppressed (e.g. Friends tab, cold-launch transient, or host custom tab),
+            // keep the floating dock visible instead of leaving zero bottom bars on screen.
+            _ = selectedTab
+            return true
+        }
     }
 }
 
@@ -178,6 +210,17 @@ public enum LKHostSceneClassifier {
         "scanner",
         "scanview",
         "webview",
+        "awesearch",
+        "awecommentpanel",
+        "aweliveaudience",
+        "aweliveroom",
+        "aweimagebrowser",
+        "awephotobrowser",
+        "awepuremode",
+        "awevideoedit",
+        "awevideorecord",
+        "awemini",
+        "awefloatwindow",
     ]
 
     private static let chatClassTokens: [String] = [
@@ -190,6 +233,9 @@ public enum LKHostSceneClassifier {
         "messagedetail",
         "sessionview",
         "directmessage",
+        "aweimchat",
+        "aweimconversation",
+        "aweimmessage",
     ]
 
     private static let otherProfileClassTokens: [String] = [
@@ -199,6 +245,7 @@ public enum LKHostSceneClassifier {
         "guestprofile",
         "profiledetail",
         "authorprofile",
+        "aweuserprofile",
     ]
 
     private static let selfProfileClassTokens: [String] = [
@@ -206,6 +253,9 @@ public enum LKHostSceneClassifier {
         "myprofile",
         "mineprofile",
         "personalprofile",
+        "awemyprofile",
+        "aweselfprofile",
+        "aweuserhomeviewcontroller",
     ]
 
     private static let messagesInboxClassTokens: [String] = [
@@ -215,6 +265,10 @@ public enum LKHostSceneClassifier {
         "imlist",
         "noticecenter",
         "inbox",
+        "aweimsessionlist",
+        "aweimmessagelist",
+        "aweimchatlist",
+        "aweiminbox",
     ]
 
     private static let homeFeedClassTokens: [String] = [
@@ -222,7 +276,17 @@ public enum LKHostSceneClassifier {
         "recommendfeed",
         "feedcontainer",
         "mainfeed",
+        "awefeedtableviewcontroller",
+        "awenormalmodetabbarcontroller",
+        "awenewfeed",
     ]
+
+    /// Returns `true` when the given view controller class name represents a sensitive,
+    /// camera, live-room, search, payment, or system screen where the floating dock must stay hidden.
+    public static func isExcludedClass(_ className: String) -> Bool {
+        let lowered = className.lowercased()
+        return excludedClassTokens.contains { lowered.contains($0) }
+    }
 
     /// Maps a visible UIKit tab label to one of the 4 canonical dock tabs.
     public static func matchTabKind(from rawText: String?) -> LKHostTabKind? {

@@ -53,7 +53,48 @@ public enum LKNativeDockSlotGeometry {
 
 #if canImport(UIKit)
 import UIKit
+import ObjectiveC.runtime
 import LuminaCore
+
+/// Lightweight proxy presenting `.ended` state and slot-center location to a host `UITapGestureRecognizer`
+/// action handler without mutating UIKit's real recognizer state machine.
+private final class LKRecognizedTapGestureProxy: NSObject {
+    private let underlying: UITapGestureRecognizer
+    private let overrideView: UIView
+    private let overridePoint: CGPoint
+
+    init(underlying: UITapGestureRecognizer, view: UIView, pointInView: CGPoint) {
+        self.underlying = underlying
+        self.overrideView = view
+        self.overridePoint = pointInView
+        super.init()
+    }
+
+    @objc var state: UIGestureRecognizer.State { .ended }
+    @objc var view: UIView? { overrideView }
+    @objc var numberOfTapsRequired: Int { 1 }
+    @objc var numberOfTouches: Int { 1 }
+
+    @objc(locationInView:)
+    func location(in targetView: UIView?) -> CGPoint {
+        guard let targetView else {
+            return overrideView.convert(overridePoint, to: nil)
+        }
+        if targetView === overrideView {
+            return overridePoint
+        }
+        return overrideView.convert(overridePoint, to: targetView)
+    }
+
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        underlying
+    }
+
+    override func responds(to aSelector: Selector!) -> Bool {
+        if super.responds(to: aSelector) { return true }
+        return underlying.responds(to: aSelector)
+    }
+}
 
 public enum LKHostTabBarBindingMode: Equatable, Sendable {
     case standardUITabBar
@@ -83,6 +124,28 @@ public struct LKHostTabBarSnapshot: Equatable, Sendable {
     public var bindingDetails: String
     public var friendsUnreadCount: Int
     public var messagesUnreadCount: Int
+    public var friendsHasDot: Bool
+    public var messagesHasDot: Bool
+
+    public init(
+        mode: LKHostTabBarBindingMode,
+        selectedTab: LKHostTabKind?,
+        detectedLabels: [String],
+        bindingDetails: String,
+        friendsUnreadCount: Int,
+        messagesUnreadCount: Int,
+        friendsHasDot: Bool = false,
+        messagesHasDot: Bool = false
+    ) {
+        self.mode = mode
+        self.selectedTab = selectedTab
+        self.detectedLabels = detectedLabels
+        self.bindingDetails = bindingDetails
+        self.friendsUnreadCount = max(0, friendsUnreadCount)
+        self.messagesUnreadCount = max(0, messagesUnreadCount)
+        self.friendsHasDot = friendsHasDot
+        self.messagesHasDot = messagesHasDot
+    }
 
     public static let unbound = LKHostTabBarSnapshot(
         mode: .unavailable(reason: "尚未扫描到根底栏"),
@@ -90,8 +153,22 @@ public struct LKHostTabBarSnapshot: Equatable, Sendable {
         detectedLabels: [],
         bindingDetails: "无",
         friendsUnreadCount: 0,
-        messagesUnreadCount: 0
+        messagesUnreadCount: 0,
+        friendsHasDot: false,
+        messagesHasDot: false
     )
+}
+
+/// Pure-Swift decision helper deciding whether `LKLiquidGlassDockView` should keep Apple's native
+/// `UITabBar` touch pipeline (full Liquid Glass droplet lift, drag scrubbing & refraction) versus
+/// falling back to coordinate-aligned host touch redirection.
+public enum LKTabTouchRoutingPolicy {
+    public static func shouldUseAlignedRedirectFallback(
+        hasFailedProgrammaticDispatch: Bool,
+        isCustomGestureBar: Bool
+    ) -> Bool {
+        isCustomGestureBar && hasFailedProgrammaticDispatch
+    }
 }
 
 /// Safe, non-invasive host tab bar discovery and forwarding adapter (100% public UIKit APIs).
@@ -144,14 +221,27 @@ public final class LKHostTabBarAdapter {
     private var savedHostBarInteraction: Bool = true
     private var savedContainerTransform: CGAffineTransform = .identity
 
-    // Coordinate-aligned redirect state (deduplicates repeated UIKit hitTest calls within one tap)
+    // Coordinate-aligned redirect state (only used as automatic fallback when programmatic dispatch misses)
     private var alignmentRestoreGeneration: Int = 0
     private var lastRedirectTimestamp: TimeInterval = -1
     private var lastRedirectTab: LKHostTabKind?
     private weak var lastRedirectView: UIView?
+    private var programmaticMissKinds = Set<LKHostTabKind>()
 
     public private(set) var snapshot: LKHostTabBarSnapshot = .unbound
     public private(set) var lastActionDiagnostic: String = "无"
+
+    public func shouldUseAlignedTouchFallback(for kind: LKHostTabKind) -> Bool {
+        guard snapshot.mode == .customBottomStrip,
+              let binding = customBindings[kind],
+              !binding.hasDirectControlOrCollectionTrigger else {
+            return false
+        }
+        return LKTabTouchRoutingPolicy.shouldUseAlignedRedirectFallback(
+            hasFailedProgrammaticDispatch: programmaticMissKinds.contains(kind),
+            isCustomGestureBar: true
+        )
+    }
 
     public init() {}
 
@@ -178,8 +268,12 @@ public final class LKHostTabBarAdapter {
             let selected = inferSelectedCustomTab(from: customBindings, backingTabVC: standardTabBarController) ?? inferredCustomSelectedTab
             inferredCustomSelectedTab = selected
             snapshot.selectedTab = selected
-            snapshot.friendsUnreadCount = extractTabBadge(in: customBindings[.friends])
-            snapshot.messagesUnreadCount = extractTabBadge(in: customBindings[.messages])
+            let friendsBadgeInfo = extractTabBadgeInfo(in: customBindings[.friends])
+            let messagesBadgeInfo = extractTabBadgeInfo(in: customBindings[.messages])
+            snapshot.friendsUnreadCount = friendsBadgeInfo.count
+            snapshot.friendsHasDot = friendsBadgeInfo.hasDot
+            snapshot.messagesUnreadCount = messagesBadgeInfo.count
+            snapshot.messagesHasDot = messagesBadgeInfo.hasDot
             return snapshot
         }
 
@@ -235,8 +329,8 @@ public final class LKHostTabBarAdapter {
             let detectedSelected = inferSelectedCustomTab(from: match.bindings, backingTabVC: effectiveTabVC) ?? inferredCustomSelectedTab
             inferredCustomSelectedTab = detectedSelected
 
-            let friendsBadge = extractTabBadge(in: match.bindings[.friends])
-            let messagesBadge = extractTabBadge(in: match.bindings[.messages])
+            let friendsBadgeInfo = extractTabBadgeInfo(in: match.bindings[.friends])
+            let messagesBadgeInfo = extractTabBadgeInfo(in: match.bindings[.messages])
 
             let centerPlusControl = findCenterPublishControl(in: match.container, bindings: match.bindings)
             LKHostTabBarSuppressor.shared.registerCenterControlToSuppress(centerPlusControl)
@@ -259,8 +353,10 @@ public final class LKHostTabBarAdapter {
                 selectedTab: detectedSelected,
                 detectedLabels: match.labels,
                 bindingDetails: "\(header) | \(tabVCNote) | " + detailsParts.joined(separator: ", "),
-                friendsUnreadCount: friendsBadge,
-                messagesUnreadCount: messagesBadge
+                friendsUnreadCount: friendsBadgeInfo.count,
+                messagesUnreadCount: messagesBadgeInfo.count,
+                friendsHasDot: friendsBadgeInfo.hasDot,
+                messagesHasDot: messagesBadgeInfo.hasDot
             )
             return snapshot
         }
@@ -463,25 +559,43 @@ public final class LKHostTabBarAdapter {
                 return true
             }
 
-            // 3. Backing UITabBarController index mapping + UITabBarDelegate + accessibility fallback.
-            if let tabVC = standardTabBarController, let idx = binding.mappedTabBarIndex {
+            // 3. Backing UITabBarController when it truly holds all tab view controllers (>= 4).
+            if let tabVC = standardTabBarController,
+               (tabVC.viewControllers?.count ?? 0) >= 4,
+               let idx = binding.mappedTabBarIndex {
                 let trace = selectStandardTab(tabVC: tabVC, index: idx)
-                let accHit = triggerAccessibilityActivate(on: binding)
                 inferredCustomSelectedTab = kind
                 snapshot.selectedTab = kind
-                recordActionDiagnostic("tab=\(kind.displayTitle) path=TabVC[\(idx)] \(trace) acc=\(accHit)")
+                recordActionDiagnostic("tab=\(kind.displayTitle) path=TabVC[\(idx)] \(trace)")
                 return true
             }
 
-            // 4. Last-resort accessibilityActivate() on the slot view if supported.
+            // 4. Button-owned UITapGestureRecognizer target/action invocation (keeps Apple's native UITabBar
+            //    touch pipeline alive so Liquid Glass droplet lift, drag scrubbing & refraction work natively!).
+            if let container = customBarContainer,
+               let grTrace = fireButtonOwnedTapGesture(on: binding, inside: container) {
+                programmaticMissKinds.remove(kind)
+                inferredCustomSelectedTab = kind
+                snapshot.selectedTab = kind
+                recordActionDiagnostic("tab=\(kind.displayTitle) path=TapGR(\(grTrace))")
+                return true
+            }
+
+            // 5. Last-resort accessibilityActivate() on the slot view if supported.
             let accHit = triggerAccessibilityActivate(on: binding)
             if accHit != "0" {
+                programmaticMissKinds.remove(kind)
                 inferredCustomSelectedTab = kind
                 snapshot.selectedTab = kind
                 recordActionDiagnostic("tab=\(kind.displayTitle) path=Acc(\(accHit))")
                 return true
             }
-            recordActionDiagnostic("tab=\(kind.displayTitle) path=MISS(\(binding.diagnosticTag))")
+
+            // Record miss so future taps on this exact host slot can fall back to aligned touch redirect,
+            // plus capture selector hints for diagnostics.
+            programmaticMissKinds.insert(kind)
+            let hints = discoverTapSelectorHints(on: binding)
+            recordActionDiagnostic("tab=\(kind.displayTitle) path=MISS(\(binding.diagnosticTag),hints=[\(hints)])")
             return false
 
         case .unavailable:
@@ -501,6 +615,135 @@ public final class LKHostTabBarAdapter {
             return "lbl:\(shortClassName(lbl))"
         }
         return "0"
+    }
+
+    /// Invokes a single-tap `UITapGestureRecognizer` owned strictly by this tab slot/button
+    /// (never a bar-wide recognizer that depends on container coordinates).
+    /// Reads target/action safely via ObjC runtime ivar lookup with `responds(to:)` and arg-count guards.
+    private func fireButtonOwnedTapGesture(on binding: CustomTabBinding, inside container: UIView) -> String? {
+        var candidates: [UIView] = []
+        for view in [binding.rawTouchTarget, binding.slotRoot, binding.labelView].compactMap({ $0 }) {
+            if !candidates.contains(where: { $0 === view }) {
+                candidates.append(view)
+            }
+        }
+        // Also walk strictly up to (but excluding) `container`.
+        if let start = binding.labelView ?? binding.rawTouchTarget {
+            var cursor = start.superview
+            while let current = cursor, current !== container {
+                if !candidates.contains(where: { $0 === current }) {
+                    candidates.append(current)
+                }
+                cursor = current.superview
+            }
+        }
+
+        return LKHostTabBarSuppressor.shared.withProgrammaticBypass {
+            let prevAlpha = container.alpha
+            let prevHidden = container.isHidden
+            let prevUE = container.isUserInteractionEnabled
+            container.alpha = LKTabBarAlignmentMath.invisibleTouchAliveAlpha
+            container.isHidden = false
+            container.isUserInteractionEnabled = true
+            defer {
+                container.alpha = prevAlpha
+                container.isHidden = prevHidden
+                container.isUserInteractionEnabled = prevUE
+            }
+
+            for hostView in candidates {
+                guard let recognizers = hostView.gestureRecognizers else { continue }
+                for gr in recognizers {
+                    guard let tap = gr as? UITapGestureRecognizer,
+                          tap.isEnabled,
+                          tap.numberOfTapsRequired == 1,
+                          tap.numberOfTouchesRequired == 1,
+                          tap.view !== container else {
+                        continue
+                    }
+                    let proxy = LKRecognizedTapGestureProxy(
+                        underlying: tap,
+                        view: hostView,
+                        pointInView: CGPoint(x: hostView.bounds.midX, y: hostView.bounds.midY)
+                    )
+                    let fired = invokeGestureTargets(of: tap, passing: proxy)
+                    if fired > 0 {
+                        return "\(shortClassName(hostView)).tapGR(n=\(fired))"
+                    }
+                }
+            }
+            return nil
+        }
+    }
+
+    private func invokeGestureTargets(of recognizer: UIGestureRecognizer, passing proxy: AnyObject) -> Int {
+        guard let targetsIvar = class_getInstanceVariable(UIGestureRecognizer.self, "_targets"),
+              let rawTargets = object_getIvar(recognizer, targetsIvar) as? NSArray else {
+            return 0
+        }
+        var fired = 0
+        for entry in rawTargets {
+            let targetObj = entry as AnyObject
+            guard let targetCls = object_getClass(targetObj) else {
+                continue
+            }
+            let resolvedTarget: AnyObject?
+            let targetGetter = NSSelectorFromString("target")
+            if let gm = class_getInstanceMethod(targetCls, targetGetter), method_getNumberOfArguments(gm) == 2 {
+                typealias Getter = @convention(c) (AnyObject, Selector) -> Unmanaged<AnyObject>?
+                resolvedTarget = unsafeBitCast(method_getImplementation(gm), to: Getter.self)(targetObj, targetGetter)?.takeUnretainedValue()
+            } else if class_getInstanceVariable(targetCls, "_target") != nil {
+                resolvedTarget = (targetObj as? NSObject)?.value(forKey: "_target") as AnyObject?
+            } else {
+                resolvedTarget = nil
+            }
+            guard let target = resolvedTarget else {
+                continue
+            }
+
+            let resolvedAction: Selector?
+            if let actionIvar = class_getInstanceVariable(targetCls, "_action") {
+                let base = Unmanaged.passUnretained(targetObj).toOpaque()
+                resolvedAction = base.advanced(by: ivar_getOffset(actionIvar)).load(as: Selector?.self)
+            } else {
+                resolvedAction = nil
+            }
+            guard let action = resolvedAction,
+                  let method = class_getInstanceMethod(object_getClass(target), action) else {
+                continue
+            }
+            let argCount = method_getNumberOfArguments(method)
+            if argCount == 2 {
+                typealias Fn0 = @convention(c) (AnyObject, Selector) -> Void
+                let fn = unsafeBitCast(method_getImplementation(method), to: Fn0.self)
+                fn(target, action)
+                fired += 1
+            } else if argCount == 3 {
+                typealias Fn1 = @convention(c) (AnyObject, Selector, AnyObject) -> Void
+                let fn = unsafeBitCast(method_getImplementation(method), to: Fn1.self)
+                fn(target, action, proxy)
+                fired += 1
+            }
+        }
+        return fired
+    }
+
+    private func discoverTapSelectorHints(on binding: CustomTabBinding) -> String {
+        guard let target = binding.slotRoot ?? binding.rawTouchTarget else { return "" }
+        var count: UInt32 = 0
+        guard let list = class_copyMethodList(object_getClass(target), &count) else { return "" }
+        defer { free(list) }
+        var hits: [String] = []
+        for i in 0..<Int(count) {
+            let sel = method_getName(list[i])
+            let name = NSStringFromSelector(sel)
+            let low = name.lowercased()
+            if (low.contains("tap") || low.contains("click") || low.contains("select")) && !low.contains("double") && !low.contains("long") {
+                hits.append(name)
+                if hits.count >= 6 { break }
+            }
+        }
+        return hits.joined(separator: ";")
     }
 
     /// Direct native `UITouch` redirect for the active screen's top Search button when not backed by a real `UIControl`.
@@ -718,32 +961,55 @@ public final class LKHostTabBarAdapter {
         let winBounds = window.bounds
         guard winBounds.height > 200 else { return nil }
 
+        let aweBarClass: AnyClass? = NSClassFromString("AWENormalModeTabBar")
         var bestMatch: CustomBarMatch?
         var bestTabCount = 0
         var bestDepth = -1
+        var matchedExactAweBar = false
 
         func walk(_ view: UIView, depth: Int) {
             guard depth < 14, (view === customBarContainer || (!view.isHidden && view.alpha > 0.0)) else { return }
             if shortClassName(view).hasPrefix("LK") { return }
 
+            let isExactAweBar = aweBarClass.map { view.isKind(of: $0) } ?? false
             let frameInWindow = untransformedFrame(of: view, in: window)
-            let isBottomStrip = frameInWindow.width >= winBounds.width * 0.72 &&
+            let isBottomStrip = isExactAweBar || (
+                frameInWindow.width >= winBounds.width * 0.72 &&
                 frameInWindow.height >= 40 &&
                 frameInWindow.height <= 116 &&
                 frameInWindow.maxY >= winBounds.height - 24
+            )
 
             if isBottomStrip {
                 var labelViews: [LKHostTabKind: UIView] = [:]
                 var labels: [String] = []
-                collectTabLabelViews(in: view, into: &labelViews, labels: &labels, depth: 0)
-                // Prefer the MOST tabs; on tie, prefer the TIGHTEST/INNERMOST bar container so transforms stay clean.
-                if labelViews.count >= 3 && (labelViews.count > bestTabCount || (labelViews.count == bestTabCount && depth > bestDepth)) {
+                if isExactAweBar,
+                   let buttons = LKHostFeedPresentationController.safeReadObject(from: view, key: "tabBarButtons") as? [UIView] {
+                    for btn in buttons {
+                        let text = extractDirectLabelText(from: btn)
+                            ?? btn.accessibilityLabel
+                            ?? findFirstLabelText(in: btn)
+                        if let text, let kind = LKHostSceneClassifier.matchTabKind(from: text), labelViews[kind] == nil {
+                            labelViews[kind] = btn
+                            labels.append(text)
+                        }
+                    }
+                }
+                if labelViews.count < 3 {
+                    collectTabLabelViews(in: view, into: &labelViews, labels: &labels, depth: 0)
+                }
+                // Prefer exact `AWENormalModeTabBar`, then MOST tabs, then tightest/innermost container.
+                let betterExact = isExactAweBar && !matchedExactAweBar && labelViews.count >= 3
+                let betterSameTier = (isExactAweBar == matchedExactAweBar) && labelViews.count >= 3
+                    && (labelViews.count > bestTabCount || (labelViews.count == bestTabCount && depth > bestDepth))
+                if betterExact || betterSameTier {
                     let effectiveTabVC = backingTabVC ?? findResponderTabBarController(from: view)
                     let bindings = resolveCustomBindings(
                         for: labelViews,
                         in: view,
                         backingTabVC: effectiveTabVC
                     )
+                    matchedExactAweBar = isExactAweBar
                     bestTabCount = bindings.count
                     bestDepth = depth
                     bestMatch = CustomBarMatch(container: view, bindings: bindings, labels: labels)
@@ -757,6 +1023,19 @@ public final class LKHostTabBarAdapter {
 
         walk(window, depth: 0)
         return bestMatch
+    }
+
+    private func findFirstLabelText(in view: UIView, depth: Int = 0) -> String? {
+        guard depth < 4 else { return nil }
+        for sub in view.subviews {
+            if let lbl = sub as? UILabel, let text = lbl.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return text
+            }
+            if let deeper = findFirstLabelText(in: sub, depth: depth + 1) {
+                return deeper
+            }
+        }
+        return nil
     }
 
     private func resolveCustomBindings(
@@ -1044,7 +1323,19 @@ public final class LKHostTabBarAdapter {
         from bindings: [LKHostTabKind: CustomTabBinding],
         backingTabVC: UITabBarController?
     ) -> LKHostTabKind? {
-        if let tabVC = backingTabVC {
+        // 0. Exact Douyin `AWENormalModeTabBarGeneralButton.status == 2` ground truth.
+        let aweBtnClass = NSClassFromString("AWENormalModeTabBarGeneralButton")
+        if let aweBtnClass {
+            for (kind, binding) in bindings {
+                for candidate in [binding.labelView, binding.slotRoot, binding.rawTouchTarget].compactMap({ $0 }) {
+                    if candidate.isKind(of: aweBtnClass),
+                       LKHostFeedPresentationController.safeReadInt(from: candidate, key: "status") == 2 {
+                        return kind
+                    }
+                }
+            }
+        }
+        if let tabVC = backingTabVC, (tabVC.viewControllers?.count ?? 0) >= 4 {
             for (kind, binding) in bindings {
                 if let mapped = binding.mappedTabBarIndex, mapped == tabVC.selectedIndex {
                     return kind
@@ -1080,25 +1371,34 @@ public final class LKHostTabBarAdapter {
         return distinctScores.count > 1 ? bestKind : nil
     }
 
-    private func extractTabBadge(in binding: CustomTabBinding?) -> Int {
-        guard let binding else { return 0 }
+    private func extractTabBadgeInfo(in binding: CustomTabBinding?) -> (count: Int, hasDot: Bool) {
+        guard let binding else { return (0, false) }
         if let raw = binding.rawTouchTarget {
-            let count = extractBadgeCount(in: raw)
-            if count > 0 { return count }
+            let info = extractBadgeInfo(in: raw)
+            if info.count > 0 || info.hasDot { return info }
+        }
+        if let slot = binding.slotRoot, slot !== binding.rawTouchTarget {
+            let info = extractBadgeInfo(in: slot)
+            if info.count > 0 || info.hasDot { return info }
         }
         // Only fall back to labelView.superview when it is strictly a single-slot view (never a bar-wide row!).
         if let parent = binding.labelView?.superview,
            let barWidth = customBarContainer?.bounds.width,
            parent.bounds.width <= barWidth * 0.28 {
-            return extractBadgeCount(in: parent)
+            return extractBadgeInfo(in: parent)
         }
-        return 0
+        return (0, false)
     }
 
-    private func extractBadgeCount(in tabView: UIView) -> Int {
+    private func extractBadgeInfo(in tabView: UIView) -> (count: Int, hasDot: Bool) {
+        let badgeContainerClass = NSClassFromString("AWENormalModeTabBarBadgeContainerView")
         var bestCount = 0
+        var foundDot = false
         func scan(_ view: UIView, depth: Int) {
-            guard depth < 5, (depth == 0 || (!view.isHidden && view.alpha > 0.05)) else { return }
+            guard depth < 6, (depth == 0 || (!view.isHidden && view.alpha > 0.05)) else { return }
+            if let badgeContainerClass, view.isKind(of: badgeContainerClass), !view.isHidden && view.alpha > 0.05 {
+                foundDot = true
+            }
             if let lbl = view as? UILabel, let text = lbl.text {
                 bestCount = max(bestCount, parseBadgeCount(text))
             }
@@ -1107,7 +1407,7 @@ public final class LKHostTabBarAdapter {
             }
         }
         scan(tabView, depth: 0)
-        return bestCount
+        return (bestCount, foundDot && bestCount == 0)
     }
 
     private func parseBadgeCount(_ raw: String?) -> Int {

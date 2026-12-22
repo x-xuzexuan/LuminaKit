@@ -1,7 +1,22 @@
-#if canImport(UIKit)
-import UIKit
+import Foundation
 import LuminaCore
 import HostBridge
+
+/// Pure-Swift formatter mapping unread numeric counts and dot-only indicators to native `UITab.badgeValue`.
+public enum LKNativeDockBadgeFormatter {
+    public static func badgeString(count: Int, hasDot: Bool = false) -> String? {
+        if count > 99 {
+            return "99+"
+        }
+        if count > 0 {
+            return "\(count)"
+        }
+        return hasDot ? "" : nil
+    }
+}
+
+#if canImport(UIKit)
+import UIKit
 
 /// Strictly inert, transparent placeholder VC backing each tab inside `LKNativeDockTabBarController`.
 /// Named with `LKNativeDock` prefix so `LKHostLifecycleObserver` ignores it automatically.
@@ -33,7 +48,8 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
     private var searchTab: UISearchTab?
     private var selectedTabObservation: NSKeyValueObservation?
     private var isProgrammaticSync = false
-    private weak var lastProgrammaticTargetTab: UITab?
+    private var programmaticSyncGeneration = 0
+    private var suppressedKVOGeneration = -1
     private var currentShowLabels = true
     private var lastDispatchedKind: LKHostTabKind?
     private var lastDispatchedTimestamp: TimeInterval = -1
@@ -52,6 +68,9 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
     public override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
+        view.clipsToBounds = false
+        tabBar.clipsToBounds = false
+        tabBar.isTranslucent = true
         tabBar.accessibilityIdentifier = "LKNativeDockTabBar"
     }
 
@@ -92,15 +111,14 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
             selectedTab = homeTab
         }
 
-        // Dual-path selection fallback: check `lastProgrammaticTargetTab` so programmatic syncs
-        // never falsely emit `native:kvo(首页)` after `isProgrammaticSync` flips back synchronously.
+        // Dual-path selection fallback: suppress ONLY the specific KVO hop emitted by
+        // `setSelectedKind(_:)` (never permanently swallowing later user taps back to that tab!).
         selectedTabObservation = observe(\.selectedTab, options: [.old, .new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.isProgrammaticSync, let current = self.selectedTab else { return }
-                if let expected = self.lastProgrammaticTargetTab, current === expected {
+                if self.suppressedKVOGeneration == self.programmaticSyncGeneration {
                     return
                 }
-                self.lastProgrammaticTargetTab = nil
                 if let search = self.searchTab, current === search { return }
                 if let kind = self.tabToKind[ObjectIdentifier(current)] {
                     self.dispatchUserSelection(kind, source: "kvo")
@@ -126,15 +144,21 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
 
     public func setSelectedKind(_ kind: LKHostTabKind) {
         guard let target = kindTabs[kind], selectedTab !== target else { return }
+        programmaticSyncGeneration += 1
+        let gen = programmaticSyncGeneration
         isProgrammaticSync = true
-        lastProgrammaticTargetTab = target
+        suppressedKVOGeneration = gen
         selectedTab = target
         isProgrammaticSync = false
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.suppressedKVOGeneration == gen else { return }
+            self.suppressedKVOGeneration = -1
+        }
     }
 
-    public func setBadges(friends: Int, messages: Int) {
-        kindTabs[.friends]?.badgeValue = friends > 0 ? "\(friends)" : nil
-        kindTabs[.messages]?.badgeValue = messages > 0 ? "\(messages)" : nil
+    public func setBadges(friends: Int, messages: Int, friendsHasDot: Bool = false, messagesHasDot: Bool = false) {
+        kindTabs[.friends]?.badgeValue = LKNativeDockBadgeFormatter.badgeString(count: friends, hasDot: friendsHasDot)
+        kindTabs[.messages]?.badgeValue = LKNativeDockBadgeFormatter.badgeString(count: messages, hasDot: messagesHasDot)
     }
 
     public func applyPolarity(_ polarity: TextPolarity) {
@@ -168,10 +192,6 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
         previousTab: UITab?
     ) {
         guard !isProgrammaticSync else { return }
-        if let expected = lastProgrammaticTargetTab, selectedTab === expected {
-            return
-        }
-        lastProgrammaticTargetTab = nil
         guard let kind = tabToKind[ObjectIdentifier(selectedTab)] else {
             return
         }
