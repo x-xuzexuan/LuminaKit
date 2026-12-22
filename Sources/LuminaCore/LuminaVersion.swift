@@ -1,5 +1,4 @@
 import Foundation
-import LuminaCore
 
 public enum LuminaVersion: Sendable {
     public static let semanticVersion = "0.2.9-m2"

@@ -51,6 +51,18 @@ public enum LKNativeDockSlotGeometry {
     }
 }
 
+/// Pure-Swift decision helper deciding whether `LKLiquidGlassDockView` should keep Apple's native
+/// `UITabBar` touch pipeline (full Liquid Glass droplet lift, drag scrubbing & refraction) versus
+/// falling back to coordinate-aligned host touch redirection.
+public enum LKTabTouchRoutingPolicy {
+    public static func shouldUseAlignedRedirectFallback(
+        hasFailedProgrammaticDispatch: Bool,
+        isCustomGestureBar: Bool
+    ) -> Bool {
+        isCustomGestureBar && hasFailedProgrammaticDispatch
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 import ObjectiveC.runtime
@@ -157,18 +169,6 @@ public struct LKHostTabBarSnapshot: Equatable, Sendable {
         friendsHasDot: false,
         messagesHasDot: false
     )
-}
-
-/// Pure-Swift decision helper deciding whether `LKLiquidGlassDockView` should keep Apple's native
-/// `UITabBar` touch pipeline (full Liquid Glass droplet lift, drag scrubbing & refraction) versus
-/// falling back to coordinate-aligned host touch redirection.
-public enum LKTabTouchRoutingPolicy {
-    public static func shouldUseAlignedRedirectFallback(
-        hasFailedProgrammaticDispatch: Bool,
-        isCustomGestureBar: Bool
-    ) -> Bool {
-        isCustomGestureBar && hasFailedProgrammaticDispatch
-    }
 }
 
 /// Safe, non-invasive host tab bar discovery and forwarding adapter (100% public UIKit APIs).
