@@ -29,6 +29,11 @@ var packageTargets: [Target] = [
         path: "Sources/CustomBackdrop"
     ),
     .target(
+        name: "MessagesCanvas",
+        dependencies: ["LuminaCore", "LKGlassKit"],
+        path: "Sources/MessagesCanvas"
+    ),
+    .target(
         name: "LiquidGlassDock",
         dependencies: ["LuminaCore", "LKGlassKit", "HostBridge"],
         path: "Sources/LiquidGlassDock"
@@ -57,6 +62,7 @@ var packageTargets: [Target] = [
             "LKGlassKit",
             "HostBridge",
             "CustomBackdrop",
+            "MessagesCanvas",
             "LiquidGlassDock",
             "LuminaSettingsUI",
             "FloatingDMNotification",
@@ -72,6 +78,7 @@ var packageTargets: [Target] = [
             "LKGlassKit",
             "HostBridge",
             "CustomBackdrop",
+            "MessagesCanvas",
             "LiquidGlassDock",
             "LuminaSettingsUI",
             "FloatingDMNotification",
@@ -108,6 +115,10 @@ let package = Package(
         .library(
             name: "CustomBackdrop",
             targets: ["CustomBackdrop"]
+        ),
+        .library(
+            name: "MessagesCanvas",
+            targets: ["MessagesCanvas"]
         ),
         .library(
             name: "LiquidGlassDock",

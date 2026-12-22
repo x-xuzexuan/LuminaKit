@@ -1,0 +1,572 @@
+#if canImport(UIKit)
+import UIKit
+import LuminaCore
+import LKGlassKit
+
+/// Dedicated non-intercepting backdrop view (`LK`-prefixed so host scanners always ignore it)
+/// mounted inside a message row behind `cell.contentView` to render grouped Liquid Glass cards.
+@MainActor
+private final class LKMessagesCardBackdropView: UIView {
+    private let hairlineSeparator = UIView()
+    private var leadingConstraint: NSLayoutConstraint?
+    private var trailingConstraint: NSLayoutConstraint?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        hairlineSeparator.isUserInteractionEnabled = false
+        hairlineSeparator.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(hairlineSeparator)
+        NSLayoutConstraint.activate([
+            hairlineSeparator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 68),
+            hairlineSeparator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            hairlineSeparator.bottomAnchor.constraint(equalTo: bottomAnchor),
+            hairlineSeparator.heightAnchor.constraint(equalToConstant: 0.5),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func attach(to cell: UIView, horizontalInset: CGFloat) {
+        if superview !== cell {
+            removeFromSuperview()
+            translatesAutoresizingMaskIntoConstraints = false
+            cell.insertSubview(self, at: 0)
+            let lead = leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: horizontalInset)
+            let trail = trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -horizontalInset)
+            leadingConstraint = lead
+            trailingConstraint = trail
+            NSLayoutConstraint.activate([
+                topAnchor.constraint(equalTo: cell.topAnchor),
+                bottomAnchor.constraint(equalTo: cell.bottomAnchor),
+                lead,
+                trail,
+            ])
+        } else {
+            if cell.subviews.first !== self {
+                cell.sendSubviewToBack(self)
+            }
+            if abs((leadingConstraint?.constant ?? 0) - horizontalInset) > 0.5 {
+                leadingConstraint?.constant = horizontalInset
+                trailingConstraint?.constant = -horizontalInset
+            }
+        }
+    }
+
+    func apply(style: LKMessagesSurfaceStyle, cornerPosition: LKMessagesCardCornerPosition, showSeparator: Bool) {
+        backgroundColor = UIColor(white: style.fillWhite, alpha: style.fillAlpha)
+        layer.cornerRadius = CGFloat(style.cornerRadius)
+        switch cornerPosition {
+        case .single:
+            layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        case .top:
+            layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        case .middle:
+            layer.maskedCorners = []
+        case .bottom:
+            layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        }
+        layer.borderWidth = CGFloat(style.borderWidth)
+        layer.borderColor = UIColor(white: style.borderWhite, alpha: style.borderAlpha).cgColor
+        hairlineSeparator.backgroundColor = UIColor(white: style.separatorWhite, alpha: style.separatorAlpha)
+        hairlineSeparator.isHidden = !showSeparator
+    }
+}
+
+/// Safe, zero-global-swizzle M3 Messages Canvas manager.
+///
+/// Design invariants:
+/// - **Zero global `UIView`/`CALayer` swizzles** (`globalHooks=0` preserved from M2.12).
+/// - **100% lossless rollback** on toggle-off, leaving `.messages`, or `masterEnabled = false`.
+/// - **Single-scroll KVO + lightweight 0.45s reconciliation timer** active ONLY on `.messages`.
+/// - Live-tracks `LKGlobalGlassThemeController` preview & commit notifications for zero-stall 120Hz tuning.
+@MainActor
+public final class LKMessagesCanvasManager {
+    public static let shared = LKMessagesCanvasManager()
+
+    private struct SavedViewState {
+        let backgroundColor: UIColor?
+        let isOpaque: Bool
+        let cornerRadius: CGFloat
+        let borderWidth: CGFloat
+        let borderColor: CGColor?
+    }
+
+    private struct SavedTableState {
+        let separatorStyle: UITableViewCell.SeparatorStyle
+        let separatorColor: UIColor?
+        let backgroundView: UIView?
+    }
+
+    private final class SavedViewBox {
+        let value: SavedViewState
+        init(_ value: SavedViewState) { self.value = value }
+    }
+
+    private final class SavedTableBox {
+        let value: SavedTableState
+        init(_ value: SavedTableState) { self.value = value }
+    }
+
+    public private(set) var isActive = false
+    private weak var activeVC: UIViewController?
+    private weak var activeWindow: UIWindow?
+    private weak var observedScrollView: UIScrollView?
+    private var scrollObservation: NSKeyValueObservation?
+    private var reconcileTimer: Timer?
+
+    private var lastConfig: LuminaConfig = .default
+    private var lastStyle = LKMessagesSurfaceStyle.resolve(
+        settings: .default,
+        globalTransparency: GlobalGlassMaterialSettings.default.transparency,
+        isDark: true,
+        middlePolarity: .lightInkOnDarkGlass,
+        hasWallpaper: false
+    )
+    private var lastHasWallpaper = false
+    private var lastIsDark = true
+    private var lastMiddlePolarity: InkPolarity = .lightInkOnDarkGlass
+
+    private let savedViewStates = NSMapTable<UIView, SavedViewBox>.weakToStrongObjects()
+    private let savedTableStates = NSMapTable<UITableView, SavedTableBox>.weakToStrongObjects()
+    private let clearedViews = NSHashTable<UIView>.weakObjects()
+    private let trackedLists = NSHashTable<UIScrollView>.weakObjects()
+    private let styledCells = NSHashTable<UIView>.weakObjects()
+    private let clearedChrome = NSHashTable<UIView>.weakObjects()
+    private let cardBackdrops = NSMapTable<UIView, LKMessagesCardBackdropView>.weakToStrongObjects()
+    private let allCardBackdrops = NSHashTable<LKMessagesCardBackdropView>.weakObjects()
+
+    private init() {
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleGlassThemeChanged),
+            name: LKGlobalGlassThemeController.didPreviewChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleGlassThemeChanged),
+            name: LKGlobalGlassThemeController.didChangeNotification,
+            object: nil
+        )
+    }
+
+    public var diagnosticSummary: String {
+        let vcName = activeVC.map { String(describing: type(of: $0)) } ?? "none"
+        return "messages-canvas=\(isActive ? "ON" : "OFF")(vc=\(vcName),lists=\(trackedLists.allObjects.count),cells=\(styledCells.allObjects.count),cleared=\(clearedViews.allObjects.count),cards=\(allCardBackdrops.allObjects.count),hdr=\(clearedChrome.allObjects.count))"
+    }
+
+    /// Synchronizes MessagesCanvas against current host state, scope, appearance, and wallpaper.
+    public func sync(
+        config: LuminaConfig,
+        scope: SceneScope,
+        targetViewController: UIViewController?,
+        window: UIWindow?,
+        appearance: ResolvedInterfaceStyle,
+        middlePolarity: InkPolarity,
+        hasWallpaper: Bool
+    ) {
+        let shouldRun = LKMessagesCanvasPolicy.shouldActivate(
+            masterEnabled: config.masterEnabled,
+            messagesCanvasEnabled: config.messagesCanvasEnabled,
+            scope: scope
+        )
+        guard shouldRun, let vc = targetViewController, let rootView = vc.viewIfLoaded, let window else {
+            if isActive {
+                restoreAll()
+            }
+            return
+        }
+
+        if activeVC !== vc {
+            restoreAll()
+        }
+
+        isActive = true
+        activeVC = vc
+        activeWindow = window
+        lastConfig = config
+        lastIsDark = (appearance == .dark)
+        lastMiddlePolarity = middlePolarity
+        lastHasWallpaper = hasWallpaper
+        lastStyle = LKMessagesSurfaceStyle.resolve(
+            settings: config.messagesCanvas,
+            globalTransparency: LKGlobalGlassThemeController.shared.transparency,
+            isDark: lastIsDark,
+            middlePolarity: middlePolarity,
+            hasWallpaper: hasWallpaper,
+            reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
+        )
+
+        applyToHierarchy(rootView: rootView, window: window)
+        startReconcileTimerIfNeeded()
+    }
+
+    /// Losslessly restores every modified host view, table separator, and removes all card backdrops.
+    public func restoreAll() {
+        scrollObservation?.invalidate()
+        scrollObservation = nil
+        observedScrollView = nil
+        reconcileTimer?.invalidate()
+        reconcileTimer = nil
+
+        for backdrop in allCardBackdrops.allObjects {
+            backdrop.removeFromSuperview()
+        }
+        allCardBackdrops.removeAllObjects()
+        cardBackdrops.removeAllObjects()
+
+        for case let table as UITableView in trackedLists.allObjects {
+            if let saved = savedTableStates.object(forKey: table)?.value {
+                table.separatorStyle = saved.separatorStyle
+                table.separatorColor = saved.separatorColor
+                table.backgroundView = saved.backgroundView
+            }
+        }
+        savedTableStates.removeAllObjects()
+
+        for view in clearedViews.allObjects {
+            if let saved = savedViewStates.object(forKey: view)?.value {
+                view.backgroundColor = saved.backgroundColor
+                view.isOpaque = saved.isOpaque
+                view.layer.cornerRadius = saved.cornerRadius
+                view.layer.borderWidth = saved.borderWidth
+                view.layer.borderColor = saved.borderColor
+            }
+        }
+
+        savedViewStates.removeAllObjects()
+        clearedViews.removeAllObjects()
+        trackedLists.removeAllObjects()
+        styledCells.removeAllObjects()
+        clearedChrome.removeAllObjects()
+
+        activeVC = nil
+        activeWindow = nil
+        isActive = false
+    }
+
+    // MARK: - Live Global Glass Slider Sync
+
+    @objc private func handleGlassThemeChanged() {
+        guard isActive else { return }
+        lastStyle = LKMessagesSurfaceStyle.resolve(
+            settings: lastConfig.messagesCanvas,
+            globalTransparency: LKGlobalGlassThemeController.shared.transparency,
+            isDark: lastIsDark,
+            middlePolarity: lastMiddlePolarity,
+            hasWallpaper: lastHasWallpaper,
+            reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
+        )
+        refreshVisibleCardStylesOnly()
+    }
+
+    private func refreshVisibleCardStylesOnly() {
+        guard let rootView = activeVC?.viewIfLoaded, let window = activeWindow else { return }
+        for list in trackedLists.allObjects {
+            if let tv = list as? UITableView {
+                styleVisibleTableCells(in: tv, window: window)
+            } else if let cv = list as? UICollectionView {
+                styleVisibleCollectionCells(in: cv, window: window)
+            }
+        }
+        if rootView.window == nil {
+            restoreAll()
+        }
+    }
+
+    // MARK: - Timer & Scroll KVO (Zero Global Swizzles)
+
+    private func startReconcileTimerIfNeeded() {
+        guard reconcileTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.45, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isActive else { return }
+                guard let rootView = self.activeVC?.viewIfLoaded,
+                      let window = self.activeWindow,
+                      rootView.window != nil else {
+                    self.restoreAll()
+                    return
+                }
+                self.applyToHierarchy(rootView: rootView, window: window)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        reconcileTimer = timer
+    }
+
+    private func attachScrollObserverIfNeeded(to scrollView: UIScrollView) {
+        guard observedScrollView !== scrollView else { return }
+        scrollObservation?.invalidate()
+        observedScrollView = scrollView
+        scrollObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isActive, let window = self.activeWindow else { return }
+                if let tv = self.observedScrollView as? UITableView {
+                    self.styleVisibleTableCells(in: tv, window: window)
+                } else if let cv = self.observedScrollView as? UICollectionView {
+                    self.styleVisibleCollectionCells(in: cv, window: window)
+                }
+            }
+        }
+    }
+
+    // MARK: - Scoped Hierarchy Traversal
+
+    private func applyToHierarchy(rootView: UIView, window: UIWindow) {
+        clearBackgroundIfNeeded(rootView)
+
+        var primaryList: UIScrollView?
+        var primaryArea: CGFloat = 0
+
+        func scan(_ view: UIView, depth: Int) {
+            guard depth < 12, !view.isHidden, view.alpha > 0.05 else { return }
+            if String(describing: type(of: view)).hasPrefix("LK") { return }
+
+            if let tv = view as? UITableView {
+                trackedLists.add(tv)
+                clearTableChrome(tv, window: window)
+                let area = tv.bounds.width * tv.bounds.height
+                if area > primaryArea && tv.bounds.height >= 240 {
+                    primaryArea = area
+                    primaryList = tv
+                }
+                return
+            }
+
+            if let cv = view as? UICollectionView, !cv.isPagingEnabled {
+                let area = cv.bounds.width * cv.bounds.height
+                if cv.bounds.height >= 240 && cv.bounds.width >= window.bounds.width * 0.72 {
+                    trackedLists.add(cv)
+                    clearBackgroundIfNeeded(cv)
+                    styleVisibleCollectionCells(in: cv, window: window)
+                    if area > primaryArea {
+                        primaryArea = area
+                        primaryList = cv
+                    }
+                    return
+                }
+            }
+
+            let frameInWin = view.convert(view.bounds, to: window)
+            if lastConfig.messagesCanvas.transparentizeHeader,
+               LKMessagesCellFilter.isClearableTopChrome(
+                   frameInWindow: frameInWin,
+                   windowBounds: window.bounds,
+                   hasScrollContent: containsScrollView(view, depth: 0),
+                   isWindow: view === window
+               ) {
+                if clearBackgroundIfNeeded(view) {
+                    clearedChrome.add(view)
+                }
+            } else if LKMessagesCellFilter.isClearableBottomChrome(
+                frameInWindow: frameInWin,
+                windowBounds: window.bounds,
+                hasScrollContent: containsScrollView(view, depth: 0),
+                isWindow: view === window
+            ) {
+                if clearBackgroundIfNeeded(view) {
+                    clearedChrome.add(view)
+                }
+            } else if depth <= 3 && !(view is UILabel) && !(view is UIImageView) && !(view is UIControl) {
+                if frameInWin.width >= window.bounds.width * 0.85 && frameInWin.height >= window.bounds.height * 0.55 {
+                    clearBackgroundIfNeeded(view)
+                }
+            }
+
+            for sub in view.subviews {
+                scan(sub, depth: depth + 1)
+            }
+        }
+
+        scan(rootView, depth: 0)
+
+        if let primaryList {
+            attachScrollObserverIfNeeded(to: primaryList)
+        }
+    }
+
+    private func clearTableChrome(_ tableView: UITableView, window: UIWindow) {
+        if savedTableStates.object(forKey: tableView) == nil {
+            savedTableStates.setObject(
+                SavedTableBox(SavedTableState(
+                    separatorStyle: tableView.separatorStyle,
+                    separatorColor: tableView.separatorColor,
+                    backgroundView: tableView.backgroundView
+                )),
+                forKey: tableView
+            )
+        }
+        clearBackgroundIfNeeded(tableView)
+        if let bgView = tableView.backgroundView {
+            clearBackgroundIfNeeded(bgView)
+        }
+        if lastConfig.messagesCanvas.clearSeparators {
+            if tableView.separatorStyle != .none {
+                tableView.separatorStyle = .none
+            }
+            if tableView.separatorColor != .clear {
+                tableView.separatorColor = .clear
+            }
+        } else if let saved = savedTableStates.object(forKey: tableView)?.value {
+            tableView.separatorStyle = saved.separatorStyle
+            tableView.separatorColor = saved.separatorColor
+        }
+        if let header = tableView.tableHeaderView, lastConfig.messagesCanvas.transparentizeHeader {
+            clearBackgroundIfNeeded(header)
+        }
+        if let footer = tableView.tableFooterView {
+            clearBackgroundIfNeeded(footer)
+        }
+        styleVisibleTableCells(in: tableView, window: window)
+    }
+
+    private func styleVisibleTableCells(in tableView: UITableView, window: UIWindow) {
+        let grouped = lastConfig.messagesCanvas.groupedCardsEnabled
+        let inset = CGFloat(lastStyle.horizontalInset)
+
+        for cell in tableView.visibleCells {
+            guard LKMessagesCellFilter.isStyleableRow(
+                frameWidth: cell.bounds.width,
+                windowWidth: window.bounds.width,
+                frameHeight: cell.bounds.height
+            ) else {
+                continue
+            }
+            clearCellBackgroundHierarchy(cell: cell, contentView: cell.contentView)
+            styledCells.add(cell)
+
+            if grouped {
+                let ip = tableView.indexPath(for: cell)
+                let count = ip.map { tableView.numberOfRows(inSection: $0.section) } ?? 1
+                let row = ip?.row ?? 0
+                let pos = LKMessagesCardCornerPosition.resolve(row: row, rowCountInSection: count)
+                let showSep = (pos == .top || pos == .middle) && lastConfig.messagesCanvas.clearSeparators
+                let backdrop = ensureCardBackdrop(for: cell, horizontalInset: inset)
+                backdrop.apply(style: lastStyle, cornerPosition: pos, showSeparator: showSep)
+            } else {
+                removeCardBackdrop(for: cell)
+            }
+        }
+    }
+
+    private func styleVisibleCollectionCells(in collectionView: UICollectionView, window: UIWindow) {
+        let grouped = lastConfig.messagesCanvas.groupedCardsEnabled
+        let inset = CGFloat(lastStyle.horizontalInset)
+
+        for cell in collectionView.visibleCells {
+            guard LKMessagesCellFilter.isStyleableRow(
+                frameWidth: cell.bounds.width,
+                windowWidth: window.bounds.width,
+                frameHeight: cell.bounds.height
+            ) else {
+                continue
+            }
+            clearCellBackgroundHierarchy(cell: cell, contentView: cell.contentView)
+            styledCells.add(cell)
+
+            if grouped {
+                let ip = collectionView.indexPath(for: cell)
+                let count = ip.map { collectionView.numberOfItems(inSection: $0.section) } ?? 1
+                let row = ip?.item ?? 0
+                let pos = LKMessagesCardCornerPosition.resolve(row: row, rowCountInSection: count)
+                let showSep = (pos == .top || pos == .middle) && lastConfig.messagesCanvas.clearSeparators
+                let backdrop = ensureCardBackdrop(for: cell, horizontalInset: inset)
+                backdrop.apply(style: lastStyle, cornerPosition: pos, showSeparator: showSep)
+            } else {
+                removeCardBackdrop(for: cell)
+            }
+        }
+    }
+
+    private func clearCellBackgroundHierarchy(cell: UIView, contentView: UIView) {
+        clearBackgroundIfNeeded(cell)
+        clearBackgroundIfNeeded(contentView)
+        if let tvCell = cell as? UITableViewCell, let bgView = tvCell.backgroundView {
+            clearBackgroundIfNeeded(bgView)
+        } else if let cvCell = cell as? UICollectionViewCell, let bgView = cvCell.backgroundView {
+            clearBackgroundIfNeeded(bgView)
+        }
+
+        func walk(_ container: UIView, depth: Int) {
+            guard depth < 3 else { return }
+            for sub in container.subviews {
+                if sub is LKMessagesCardBackdropView { continue }
+                if String(describing: type(of: sub)).hasPrefix("LK") { continue }
+                let frameInCell = sub.convert(sub.bounds, to: cell)
+                let clearable = LKMessagesCellFilter.isClearableRowSubcontainer(
+                    frameInCell: frameInCell,
+                    cellBounds: cell.bounds,
+                    cornerRadius: sub.layer.cornerRadius,
+                    isImageView: sub is UIImageView,
+                    isControlOrButton: sub is UIControl,
+                    isLabel: sub is UILabel,
+                    isScrollView: sub is UIScrollView,
+                    isTextInput: (sub is UITextField || sub is UITextView)
+                )
+                if clearable {
+                    clearBackgroundIfNeeded(sub)
+                    walk(sub, depth: depth + 1)
+                }
+            }
+        }
+        walk(contentView, depth: 0)
+    }
+
+    private func ensureCardBackdrop(for cell: UIView, horizontalInset: CGFloat) -> LKMessagesCardBackdropView {
+        if let existing = cardBackdrops.object(forKey: cell) {
+            existing.attach(to: cell, horizontalInset: horizontalInset)
+            return existing
+        }
+        let backdrop = LKMessagesCardBackdropView()
+        backdrop.attach(to: cell, horizontalInset: horizontalInset)
+        cardBackdrops.setObject(backdrop, forKey: cell)
+        allCardBackdrops.add(backdrop)
+        return backdrop
+    }
+
+    private func removeCardBackdrop(for cell: UIView) {
+        guard let existing = cardBackdrops.object(forKey: cell) else { return }
+        existing.removeFromSuperview()
+        cardBackdrops.removeObject(forKey: cell)
+        allCardBackdrops.remove(existing)
+    }
+
+    @discardableResult
+    private func clearBackgroundIfNeeded(_ view: UIView) -> Bool {
+        guard let existing = view.backgroundColor, existing != .clear else {
+            return false
+        }
+        if savedViewStates.object(forKey: view) == nil {
+            savedViewStates.setObject(
+                SavedViewBox(SavedViewState(
+                    backgroundColor: existing,
+                    isOpaque: view.isOpaque,
+                    cornerRadius: view.layer.cornerRadius,
+                    borderWidth: view.layer.borderWidth,
+                    borderColor: view.layer.borderColor
+                )),
+                forKey: view
+            )
+            clearedViews.add(view)
+        }
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        return true
+    }
+
+    private func containsScrollView(_ root: UIView, depth: Int) -> Bool {
+        guard depth < 3 else { return false }
+        if root is UIScrollView { return true }
+        for sub in root.subviews {
+            if containsScrollView(sub, depth: depth + 1) { return true }
+        }
+        return false
+    }
+}
+#endif

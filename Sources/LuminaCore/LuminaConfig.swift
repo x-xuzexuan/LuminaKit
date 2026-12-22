@@ -214,6 +214,60 @@ public struct GlobalGlassMaterialSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// M3 Messages page (`MessagesCanvas`) appearance & layout settings.
+/// Strictly zero-audio and fully reversible at runtime without restart.
+public struct MessagesCanvasSettings: Codable, Equatable, Sendable {
+    public static let minCornerRadius: Double = 12.0
+    public static let maxCornerRadius: Double = 28.0
+    public static let defaultCornerRadius: Double = 22.0
+
+    public static let minHorizontalInset: Double = 0.0
+    public static let maxHorizontalInset: Double = 20.0
+    public static let defaultHorizontalInset: Double = 12.0
+
+    /// Render adjacent conversation rows as grouped floating Liquid Glass cards.
+    public var groupedCardsEnabled: Bool
+    /// Outer corner radius (pt) for grouped cards (clamped to `12...28`).
+    public var cornerRadius: Double
+    /// Horizontal card inset (pt) from screen edges (clamped to `0...20`).
+    public var horizontalInset: Double
+    /// Subtle specular hairline outline around each card group.
+    public var showHairlineBorder: Bool
+    /// Make opaque top navigation/header containers transparent over the custom wallpaper.
+    public var transparentizeHeader: Bool
+    /// Suppress harsh native table separators in favor of soft hairline card dividers.
+    public var clearSeparators: Bool
+
+    public static let `default` = MessagesCanvasSettings()
+
+    public init(
+        groupedCardsEnabled: Bool = true,
+        cornerRadius: Double = MessagesCanvasSettings.defaultCornerRadius,
+        horizontalInset: Double = MessagesCanvasSettings.defaultHorizontalInset,
+        showHairlineBorder: Bool = true,
+        transparentizeHeader: Bool = true,
+        clearSeparators: Bool = true
+    ) {
+        self.groupedCardsEnabled = groupedCardsEnabled
+        self.cornerRadius = cornerRadius
+        self.horizontalInset = horizontalInset
+        self.showHairlineBorder = showHairlineBorder
+        self.transparentizeHeader = transparentizeHeader
+        self.clearSeparators = clearSeparators
+    }
+
+    public func clamped() -> MessagesCanvasSettings {
+        MessagesCanvasSettings(
+            groupedCardsEnabled: groupedCardsEnabled,
+            cornerRadius: min(max(cornerRadius, Self.minCornerRadius), Self.maxCornerRadius),
+            horizontalInset: min(max(horizontalInset, Self.minHorizontalInset), Self.maxHorizontalInset),
+            showHairlineBorder: showHairlineBorder,
+            transparentizeHeader: transparentizeHeader,
+            clearSeparators: clearSeparators
+        )
+    }
+}
+
 public struct LuminaConfig: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     /// Global master switch for immediate, zero-restart rollback inside the host app.
@@ -236,6 +290,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
     public var homePortraitLayoutMode: HomePortraitLayoutMode
     public var glassMaterial: GlobalGlassMaterialSettings
     public var backdrop: BackdropScopeSettings
+    public var messagesCanvas: MessagesCanvasSettings
     public var dmNotification: DMNotificationSettings
 
     public static let `default` = LuminaConfig()
@@ -259,6 +314,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         case homePortraitLayoutMode
         case glassMaterial
         case backdrop
+        case messagesCanvas
         case dmNotification
     }
 
@@ -281,6 +337,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         homePortraitLayoutMode: HomePortraitLayoutMode = .fullscreenWithBottomGradient,
         glassMaterial: GlobalGlassMaterialSettings = .default,
         backdrop: BackdropScopeSettings = .default,
+        messagesCanvas: MessagesCanvasSettings = .default,
         dmNotification: DMNotificationSettings = .default
     ) {
         self.schemaVersion = schemaVersion
@@ -301,6 +358,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.homePortraitLayoutMode = homePortraitLayoutMode
         self.glassMaterial = glassMaterial
         self.backdrop = backdrop
+        self.messagesCanvas = messagesCanvas
         self.dmNotification = dmNotification
     }
 
@@ -324,6 +382,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.homePortraitLayoutMode = try c.decodeIfPresent(HomePortraitLayoutMode.self, forKey: .homePortraitLayoutMode) ?? .fullscreenWithBottomGradient
         self.glassMaterial = try c.decodeIfPresent(GlobalGlassMaterialSettings.self, forKey: .glassMaterial) ?? .default
         self.backdrop = try c.decodeIfPresent(BackdropScopeSettings.self, forKey: .backdrop) ?? .default
+        self.messagesCanvas = try c.decodeIfPresent(MessagesCanvasSettings.self, forKey: .messagesCanvas) ?? .default
         self.dmNotification = try c.decodeIfPresent(DMNotificationSettings.self, forKey: .dmNotification) ?? .default
     }
 
@@ -331,6 +390,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         var copy = self
         copy.glassMaterial = glassMaterial.clamped()
         copy.backdrop = backdrop.clamped()
+        copy.messagesCanvas = messagesCanvas.clamped()
         copy.dmNotification = dmNotification.clamped()
         return copy
     }

@@ -89,6 +89,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
     public var hostSDKInfo: String
     public var lastActionDiagnostic: String
     public var feedPresentationSummary: String
+    public var messagesCanvasSummary: String
 
     public init(
         activeScope: SceneScope = .other,
@@ -102,7 +103,8 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         isHostHookInstalled: Bool = false,
         hostSDKInfo: String = "未探测",
         lastActionDiagnostic: String = "无",
-        feedPresentationSummary: String = ""
+        feedPresentationSummary: String = "",
+        messagesCanvasSummary: String = ""
     ) {
         self.activeScope = activeScope
         self.topViewControllerClass = topViewControllerClass
@@ -116,12 +118,14 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         self.hostSDKInfo = hostSDKInfo
         self.lastActionDiagnostic = lastActionDiagnostic
         self.feedPresentationSummary = feedPresentationSummary
+        self.messagesCanvasSummary = messagesCanvasSummary
     }
 
     public func formattedReport() -> String {
         let tabsDesc = detectedTabLabels.isEmpty ? "无" : detectedTabLabels.joined(separator: " / ")
         let activeTabDesc = selectedTab?.displayTitle ?? "未定位"
         let feedLine = feedPresentationSummary.isEmpty ? "" : "\n全屏背景清理: \(feedPresentationSummary)"
+        let messagesLine = messagesCanvasSummary.isEmpty ? "" : "\n消息页画布: \(messagesCanvasSummary)"
         return """
         LuminaKit \(LuminaVersion.semanticVersion) [\(LuminaVersion.milestoneTag)]
         生命周期桥接: \(isHostHookInstalled ? "已启用" : "未启用（沙箱/关闭）")
@@ -130,7 +134,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         顶层页面类: \(topViewControllerClass)
         底栏适配: \(tabBarAdapterSummary)
         识别标签: \(tabsDesc)（当前: \(activeTabDesc)）
-        绑定细节: \(tabBindingDetails)\(feedLine)
+        绑定细节: \(tabBindingDetails)\(feedLine)\(messagesLine)
         最近操作: \(lastActionDiagnostic)
         动态未读数: 朋友=\(friendsUnreadCount), 消息=\(messagesUnreadCount)
         零音频约束: \(LuminaVersion.zeroAudioEnforced ? "已强制验证" : "异常")

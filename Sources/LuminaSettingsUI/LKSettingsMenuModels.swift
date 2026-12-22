@@ -105,9 +105,8 @@ public enum LKSettingsMenuCatalog {
             sectionTitle: "视觉与美化",
             title: "消息页分组卡片",
             symbolName: "tray.full",
-            badgeText: "暂未开放",
-            isAvailable: false,
-            searchKeywords: ["消息", "卡片", "分组", "m3"]
+            isAvailable: true,
+            searchKeywords: ["消息", "卡片", "分组", "透明", "分割线", "圆角", "m3", "messages"]
         ),
         LKSettingsMenuItem(
             id: .profileAndFriends,

@@ -5,6 +5,7 @@ import LuminaCore
 import LKGlassKit
 import HostBridge
 import CustomBackdrop
+import MessagesCanvas
 import LiquidGlassDock
 import LuminaSettingsUI
 
@@ -73,6 +74,9 @@ public final class LKHostCoordinator {
         }
 
         let hooked = lifecycle.installIfAllowed()
+        lifecycle.messagesCanvasSummaryProvider = {
+            LKMessagesCanvasManager.shared.diagnosticSummary
+        }
         LKHostSettingsEntryInjector.shared.onOpenSettings = { [weak self] hostSettingsVC in
             self?.openUnifiedSettings(from: hostSettingsVC)
         }
@@ -205,6 +209,7 @@ public final class LKHostCoordinator {
         // Instant zero-restart rollback when masterEnabled == false:
         // restore host tab bar, feed media frames/masks & all cleared backgrounds, keeping only the compact `功能` pill.
         if !config.masterEnabled {
+            LKMessagesCanvasManager.shared.restoreAll()
             LKHostFeedPresentationController.shared.setEnabled(false, window: window)
             backdropManager.detachAndRestore()
             lifecycle.tabBarAdapter.restoreHostTabBarIfNeeded()
@@ -237,7 +242,17 @@ public final class LKHostCoordinator {
         }
 
         let resolvedAppearance = resolveAppearance(config: config, window: window)
-        let opaqueBottomLum = detectOpaqueBottomSurfaceLuminance(scope: scope, leafVC: leafVC, in: window)
+        let isMessagesCanvasWillRun = LKMessagesCanvasPolicy.shouldActivate(
+            masterEnabled: config.masterEnabled,
+            messagesCanvasEnabled: config.messagesCanvasEnabled,
+            scope: scope
+        )
+        let opaqueBottomLum = detectOpaqueBottomSurfaceLuminance(
+            scope: scope,
+            leafVC: leafVC,
+            in: window,
+            isMessagesTransparentized: isMessagesCanvasWillRun
+        )
         let backdropDecision = backdropManager.sync(
             config: config,
             scope: scope,
@@ -245,6 +260,16 @@ public final class LKHostCoordinator {
             appearance: resolvedAppearance,
             isDynamicVideoPlaying: (scope == .homeFeed),
             opaqueBottomSurfaceLuminance: opaqueBottomLum
+        )
+
+        LKMessagesCanvasManager.shared.sync(
+            config: config,
+            scope: scope,
+            targetViewController: leafVC,
+            window: window,
+            appearance: resolvedAppearance,
+            middlePolarity: backdropDecision.zonePolarity.middleContent,
+            hasWallpaper: backdropDecision.shouldDisplayBackdrop
         )
 
         guard let window else {
@@ -402,15 +427,23 @@ public final class LKHostCoordinator {
     private func detectOpaqueBottomSurfaceLuminance(
         scope: SceneScope,
         leafVC: UIViewController?,
-        in window: UIWindow?
+        in window: UIWindow?,
+        isMessagesTransparentized: Bool = false
     ) -> Double? {
         guard scope != .homeFeed, let leafVC, let rootView = leafVC.viewIfLoaded, let window else {
             return nil
         }
 
-        // In M2, Messages rows are not yet transparentized (scheduled for M3), so opaque white/dark
-        // table cells physically mask the underlying wallpaper across the dock band.
+        // When M3 MessagesCanvas is active with a custom wallpaper, transparentized cells reveal the
+        // wallpaper behind the dock — evaluate dock polarity against the wallpaper itself.
         if scope == .messages {
+            let hasVisibleMessagesWallpaper = isMessagesTransparentized
+                && wallpaperStore.hasWallpaper
+                && configStore.config.backdropMasterEnabled
+                && configStore.config.backdrop.isEnabled(for: .messages)
+            if hasVisibleMessagesWallpaper {
+                return nil
+            }
             let bottomBandY = window.bounds.height - 96
             if let lum = sampleOpaqueBottomBackground(in: rootView, window: window, bandMinY: bottomBandY) {
                 return lum

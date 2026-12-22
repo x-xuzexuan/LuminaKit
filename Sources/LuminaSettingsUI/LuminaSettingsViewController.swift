@@ -516,6 +516,8 @@ public final class LuminaSettingsViewController: UIViewController, UISheetPresen
             return wallpaperStore.hasWallpaper ? "已设壁纸" : "默认"
         case .dmNotifications:
             return config.dmNotification.enabled ? "已开启" : "已关闭"
+        case .messagesCanvas:
+            return config.messagesCanvasEnabled ? "已开启" : "已关闭"
         case .diagnosticsAndReset:
             return LKSettingsEntryFormatting.shortVersionBadge(from: LuminaVersion.semanticVersion)
         default:
@@ -782,6 +784,16 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
     private var dmPreviewSwitch: UISwitch?
     private var dmMotionSeg: UISegmentedControl?
 
+    private var messagesEnabledSwitch: UISwitch?
+    private var messagesGroupedSwitch: UISwitch?
+    private var messagesRadiusSlider: UISlider?
+    private var messagesRadiusLabel: UILabel?
+    private var messagesInsetSlider: UISlider?
+    private var messagesInsetLabel: UILabel?
+    private var messagesBorderSwitch: UISwitch?
+    private var messagesHeaderSwitch: UISwitch?
+    private var messagesSeparatorSwitch: UISwitch?
+
     private let diagnosticLabel = UILabel()
     private var isSyncingUI = false
 
@@ -910,6 +922,8 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
             buildBackdropSection()
         case .dmNotifications:
             buildDMSection()
+        case .messagesCanvas:
+            buildMessagesCanvasSection()
         case .diagnosticsAndReset:
             buildDiagnosticsSection()
         default:
@@ -1094,6 +1108,62 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         contentStack.addArrangedSubview(card)
     }
 
+    private func buildMessagesCanvasSection() {
+        let (card, body) = makeCard(
+            title: "消息页 Liquid Glass 分组卡片",
+            subtitle: "零全局 UIView/CALayer Hook 安全透明化消息列表，将对话行重塑为分组液态玻璃卡片，自动联动全局透明度与壁纸；关闭立即无损还原。"
+        )
+        let (eRow, eSw) = makeSwitchRow("启用消息页玻璃画布") { [weak self] v in self?.mutateConfig { $0.messagesCanvasEnabled = v } }
+        messagesEnabledSwitch = eSw
+        body.addArrangedSubview(eRow)
+
+        let (gRow, gSw) = makeSwitchRow("分组悬浮卡片样式") { [weak self] v in self?.mutateConfig { $0.messagesCanvas.groupedCardsEnabled = v } }
+        messagesGroupedSwitch = gSw
+        body.addArrangedSubview(gRow)
+
+        let (rRow, rSlider, rLabel) = makeSliderRow(
+            title: "卡片圆角半径",
+            min: Float(MessagesCanvasSettings.minCornerRadius),
+            max: Float(MessagesCanvasSettings.maxCornerRadius)
+        ) { [weak self] val, commit in
+            guard let self else { return }
+            let rounded = val.rounded()
+            self.messagesRadiusLabel?.text = String(format: "%.0f pt", rounded)
+            if commit { self.mutateConfig { $0.messagesCanvas.cornerRadius = Double(rounded) } }
+        }
+        messagesRadiusSlider = rSlider
+        messagesRadiusLabel = rLabel
+        body.addArrangedSubview(rRow)
+
+        let (iRow, iSlider, iLabel) = makeSliderRow(
+            title: "卡片水平边距",
+            min: Float(MessagesCanvasSettings.minHorizontalInset),
+            max: Float(MessagesCanvasSettings.maxHorizontalInset)
+        ) { [weak self] val, commit in
+            guard let self else { return }
+            let rounded = val.rounded()
+            self.messagesInsetLabel?.text = String(format: "%.0f pt", rounded)
+            if commit { self.mutateConfig { $0.messagesCanvas.horizontalInset = Double(rounded) } }
+        }
+        messagesInsetSlider = iSlider
+        messagesInsetLabel = iLabel
+        body.addArrangedSubview(iRow)
+
+        let (bRow, bSw) = makeSwitchRow("显示玻璃高光描边") { [weak self] v in self?.mutateConfig { $0.messagesCanvas.showHairlineBorder = v } }
+        messagesBorderSwitch = bSw
+        body.addArrangedSubview(bRow)
+
+        let (hRow, hSw) = makeSwitchRow("透明化顶部导航栏背景") { [weak self] v in self?.mutateConfig { $0.messagesCanvas.transparentizeHeader = v } }
+        messagesHeaderSwitch = hSw
+        body.addArrangedSubview(hRow)
+
+        let (sRow, sSw) = makeSwitchRow("隐藏原生硬分割线（改用柔和细线）") { [weak self] v in self?.mutateConfig { $0.messagesCanvas.clearSeparators = v } }
+        messagesSeparatorSwitch = sSw
+        body.addArrangedSubview(sRow)
+
+        contentStack.addArrangedSubview(card)
+    }
+
     private func buildDiagnosticsSection() {
         let (card, body) = makeCard(
             title: "宿主诊断与恢复默认",
@@ -1242,6 +1312,16 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         dmAutoDismissLabel?.text = String(format: "%.1f s", cfg.dmNotification.autoDismissSeconds)
         dmPreviewSwitch?.isOn = cfg.dmNotification.showMessagePreview
         dmMotionSeg?.selectedSegmentIndex = (cfg.dmNotification.motionIntensity == .standard) ? 0 : 1
+
+        messagesEnabledSwitch?.isOn = cfg.messagesCanvasEnabled
+        messagesGroupedSwitch?.isOn = cfg.messagesCanvas.groupedCardsEnabled
+        messagesRadiusSlider?.value = Float(cfg.messagesCanvas.cornerRadius)
+        messagesRadiusLabel?.text = String(format: "%.0f pt", cfg.messagesCanvas.cornerRadius)
+        messagesInsetSlider?.value = Float(cfg.messagesCanvas.horizontalInset)
+        messagesInsetLabel?.text = String(format: "%.0f pt", cfg.messagesCanvas.horizontalInset)
+        messagesBorderSwitch?.isOn = cfg.messagesCanvas.showHairlineBorder
+        messagesHeaderSwitch?.isOn = cfg.messagesCanvas.transparentizeHeader
+        messagesSeparatorSwitch?.isOn = cfg.messagesCanvas.clearSeparators
 
         if LKGlobalGlassThemeController.shared.transparencyPercent != cfg.glassMaterial.transparencyPercent {
             LKGlobalGlassThemeController.shared.setTransparency(cfg.glassMaterial.transparency)
