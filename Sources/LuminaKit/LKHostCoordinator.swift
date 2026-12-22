@@ -382,7 +382,7 @@ public final class LKHostCoordinator {
             scope: scope,
             selectedTab: tabSnapshot.selectedTab,
             isPushedOrModal: isPushedOrModal(leafVC),
-            isExcludedScreen: isExcludedScreen
+            isExcludedScreen: isExcludedScreen || lifecycle.isExcludedOverlayVisible
         )
 
         // Keep the host bar permanently suppressed even while modals/Camera/pushed pages sit above it,
@@ -630,6 +630,23 @@ public final class LKHostCoordinator {
         return false
     }
 
+    private func resolveHostSettingsStyle(from hostVC: UIViewController) -> UIUserInterfaceStyle? {
+        if let screenStyle = hostVC.view.window?.windowScene?.screen.traitCollection.userInterfaceStyle,
+           screenStyle != .unspecified {
+            return screenStyle
+        }
+        if hostVC.preferredStatusBarStyle == .darkContent {
+            return .light
+        }
+        if hostVC.preferredStatusBarStyle == .lightContent {
+            return .dark
+        }
+        if let lum = luminanceIfOpaque(hostVC.viewIfLoaded?.backgroundColor) {
+            return lum >= 0.55 ? .light : .dark
+        }
+        return hostVC.traitCollection.userInterfaceStyle
+    }
+
     private func resolveAppearance(config: LuminaConfig, window: UIWindow?) -> ResolvedInterfaceStyle {
         switch config.appearanceMode {
         case .light: return .light
@@ -649,6 +666,7 @@ public final class LKHostCoordinator {
                     self?.lifecycle.diagnosticSnapshot ?? LKHostDiagnosticSnapshot()
                 }
             )
+            settingsVC.preferredHostInterfaceStyle = resolveHostSettingsStyle(from: hostSettingsVC)
             settingsVC.onPreviewDMBanner = { [weak self] in
                 self?.triggerDMBannerPreviewFromSettings()
             }

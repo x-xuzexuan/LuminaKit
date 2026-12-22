@@ -7,21 +7,43 @@ import LKGlassKit
 /// mounted inside a message row behind `cell.contentView` to render grouped Liquid Glass cards.
 @MainActor
 private final class LKMessagesCardBackdropView: UIView {
+    private let blurView = UIVisualEffectView(effect: nil)
+    private let tintView = UIView()
     private let hairlineSeparator = UIView()
     private var leadingConstraint: NSLayoutConstraint?
     private var trailingConstraint: NSLayoutConstraint?
+    private var appliedIsDark: Bool?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         layer.cornerCurve = .continuous
         clipsToBounds = true
+
+        blurView.translatesAutoresizingMaskIntoConstraints = false
+        blurView.isUserInteractionEnabled = false
+        addSubview(blurView)
+
+        tintView.translatesAutoresizingMaskIntoConstraints = false
+        tintView.isUserInteractionEnabled = false
+        addSubview(tintView)
+
         hairlineSeparator.isUserInteractionEnabled = false
         hairlineSeparator.translatesAutoresizingMaskIntoConstraints = false
         addSubview(hairlineSeparator)
         NSLayoutConstraint.activate([
-            hairlineSeparator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 68),
-            hairlineSeparator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            blurView.topAnchor.constraint(equalTo: topAnchor),
+            blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            tintView.topAnchor.constraint(equalTo: topAnchor),
+            tintView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            tintView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            tintView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            hairlineSeparator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 72),
+            hairlineSeparator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             hairlineSeparator.bottomAnchor.constraint(equalTo: bottomAnchor),
             hairlineSeparator.heightAnchor.constraint(equalToConstant: 0.5),
         ])
@@ -59,7 +81,15 @@ private final class LKMessagesCardBackdropView: UIView {
     }
 
     func apply(style: LKMessagesSurfaceStyle, cornerPosition: LKMessagesCardCornerPosition, showSeparator: Bool) {
-        backgroundColor = UIColor(white: style.fillWhite, alpha: style.fillAlpha)
+        if appliedIsDark != style.useDarkInkSurface || blurView.effect == nil {
+            appliedIsDark = style.useDarkInkSurface
+            let blurStyle: UIBlurEffect.Style = style.useDarkInkSurface
+                ? .systemUltraThinMaterialDark
+                : .systemUltraThinMaterialLight
+            blurView.effect = UIBlurEffect(style: blurStyle)
+        }
+        backgroundColor = .clear
+        tintView.backgroundColor = UIColor(white: style.fillWhite, alpha: style.fillAlpha)
         layer.cornerRadius = CGFloat(style.cornerRadius)
         switch cornerPosition {
         case .single:
@@ -91,10 +121,21 @@ public final class LKMessagesCanvasManager {
 
     private struct SavedViewState {
         let backgroundColor: UIColor?
+        let layerBackgroundColor: CGColor?
+        let alpha: CGFloat
         let isOpaque: Bool
         let cornerRadius: CGFloat
         let borderWidth: CGFloat
         let borderColor: CGColor?
+    }
+
+    private struct SavedLabelColor {
+        let textColor: UIColor?
+    }
+
+    private final class SavedLabelBox {
+        let value: SavedLabelColor
+        init(_ value: SavedLabelColor) { self.value = value }
     }
 
     private struct SavedTableState {
@@ -134,6 +175,8 @@ public final class LKMessagesCanvasManager {
 
     private let savedViewStates = NSMapTable<UIView, SavedViewBox>.weakToStrongObjects()
     private let savedTableStates = NSMapTable<UITableView, SavedTableBox>.weakToStrongObjects()
+    private let savedLabelColors = NSMapTable<UILabel, SavedLabelBox>.weakToStrongObjects()
+    private let recoloredLabels = NSHashTable<UILabel>.weakObjects()
     private let clearedViews = NSHashTable<UIView>.weakObjects()
     private let trackedLists = NSHashTable<UIScrollView>.weakObjects()
     private let styledCells = NSHashTable<UIView>.weakObjects()
@@ -233,12 +276,22 @@ public final class LKMessagesCanvasManager {
         for view in clearedViews.allObjects {
             if let saved = savedViewStates.object(forKey: view)?.value {
                 view.backgroundColor = saved.backgroundColor
+                view.layer.backgroundColor = saved.layerBackgroundColor
+                view.alpha = saved.alpha
                 view.isOpaque = saved.isOpaque
                 view.layer.cornerRadius = saved.cornerRadius
                 view.layer.borderWidth = saved.borderWidth
                 view.layer.borderColor = saved.borderColor
             }
         }
+
+        for label in recoloredLabels.allObjects {
+            if let saved = savedLabelColors.object(forKey: label)?.value {
+                label.textColor = saved.textColor
+            }
+        }
+        savedLabelColors.removeAllObjects()
+        recoloredLabels.removeAllObjects()
 
         savedViewStates.removeAllObjects()
         clearedViews.removeAllObjects()
@@ -364,6 +417,7 @@ public final class LKMessagesCanvasManager {
                 if clearBackgroundIfNeeded(view) {
                     clearedChrome.add(view)
                 }
+                clearTopChromeSublayers(in: view, depth: 0)
             } else if LKMessagesCellFilter.isClearableBottomChrome(
                 frameInWindow: frameInWin,
                 windowBounds: window.bounds,
@@ -373,8 +427,8 @@ public final class LKMessagesCanvasManager {
                 if clearBackgroundIfNeeded(view) {
                     clearedChrome.add(view)
                 }
-            } else if depth <= 3 && !(view is UILabel) && !(view is UIImageView) && !(view is UIControl) {
-                if frameInWin.width >= window.bounds.width * 0.85 && frameInWin.height >= window.bounds.height * 0.55 {
+            } else if depth <= 5 && !(view is UILabel) && !(view is UIImageView) && !(view is UIControl) {
+                if frameInWin.width >= window.bounds.width * 0.80 && frameInWin.height >= window.bounds.height * 0.14 {
                     clearBackgroundIfNeeded(view)
                 }
             }
@@ -418,10 +472,10 @@ public final class LKMessagesCanvasManager {
             tableView.separatorColor = saved.separatorColor
         }
         if let header = tableView.tableHeaderView, lastConfig.messagesCanvas.transparentizeHeader {
-            clearBackgroundIfNeeded(header)
+            clearHeaderSubtree(header, depth: 0)
         }
         if let footer = tableView.tableFooterView {
-            clearBackgroundIfNeeded(footer)
+            clearHeaderSubtree(footer, depth: 0)
         }
         styleVisibleTableCells(in: tableView, window: window)
     }
@@ -494,10 +548,14 @@ public final class LKMessagesCanvasManager {
         }
 
         func walk(_ container: UIView, depth: Int) {
-            guard depth < 3 else { return }
+            guard depth < 6 else { return }
             for sub in container.subviews {
                 if sub is LKMessagesCardBackdropView { continue }
                 if String(describing: type(of: sub)).hasPrefix("LK") { continue }
+                if let label = sub as? UILabel {
+                    applyAdaptiveInkIfNeeded(to: label)
+                    continue
+                }
                 let frameInCell = sub.convert(sub.bounds, to: cell)
                 let clearable = LKMessagesCellFilter.isClearableRowSubcontainer(
                     frameInCell: frameInCell,
@@ -505,12 +563,14 @@ public final class LKMessagesCanvasManager {
                     cornerRadius: sub.layer.cornerRadius,
                     isImageView: sub is UIImageView,
                     isControlOrButton: sub is UIControl,
-                    isLabel: sub is UILabel,
+                    isLabel: false,
                     isScrollView: sub is UIScrollView,
                     isTextInput: (sub is UITextField || sub is UITextView)
                 )
                 if clearable {
                     clearBackgroundIfNeeded(sub)
+                }
+                if !(sub is UIImageView) && !(sub is UIControl) && !(sub is UIScrollView) {
                     walk(sub, depth: depth + 1)
                 }
             }
@@ -539,25 +599,103 @@ public final class LKMessagesCanvasManager {
 
     @discardableResult
     private func clearBackgroundIfNeeded(_ view: UIView) -> Bool {
-        guard let existing = view.backgroundColor, existing != .clear else {
+        let existingViewBg = view.backgroundColor
+        let existingLayerBg = view.layer.backgroundColor
+        let hasOpaqueViewBg = (existingViewBg != nil && existingViewBg != .clear)
+        let hasOpaqueLayerBg = (existingLayerBg != nil && (existingLayerBg?.alpha ?? 0) > 0.01)
+        guard hasOpaqueViewBg || hasOpaqueLayerBg else {
             return false
         }
-        if savedViewStates.object(forKey: view) == nil {
-            savedViewStates.setObject(
-                SavedViewBox(SavedViewState(
-                    backgroundColor: existing,
-                    isOpaque: view.isOpaque,
-                    cornerRadius: view.layer.cornerRadius,
-                    borderWidth: view.layer.borderWidth,
-                    borderColor: view.layer.borderColor
-                )),
-                forKey: view
-            )
-            clearedViews.add(view)
-        }
+        saveViewStateIfNeeded(view)
         view.backgroundColor = .clear
+        view.layer.backgroundColor = nil
         view.isOpaque = false
         return true
+    }
+
+    private func saveViewStateIfNeeded(_ view: UIView) {
+        guard savedViewStates.object(forKey: view) == nil else { return }
+        savedViewStates.setObject(
+            SavedViewBox(SavedViewState(
+                backgroundColor: view.backgroundColor,
+                layerBackgroundColor: view.layer.backgroundColor,
+                alpha: view.alpha,
+                isOpaque: view.isOpaque,
+                cornerRadius: view.layer.cornerRadius,
+                borderWidth: view.layer.borderWidth,
+                borderColor: view.layer.borderColor
+            )),
+            forKey: view
+        )
+        clearedViews.add(view)
+    }
+
+    private func clearTopChromeSublayers(in chrome: UIView, depth: Int) {
+        guard depth < 4 else { return }
+        for sub in chrome.subviews {
+            if String(describing: type(of: sub)).hasPrefix("LK") { continue }
+            if let blur = sub as? UIVisualEffectView {
+                saveViewStateIfNeeded(blur)
+                blur.alpha = 0
+                continue
+            }
+            if let img = sub as? UIImageView,
+               img.bounds.width >= chrome.bounds.width * 0.72 && img.bounds.height >= chrome.bounds.height * 0.55 {
+                saveViewStateIfNeeded(img)
+                img.alpha = 0
+                continue
+            }
+            if let label = sub as? UILabel {
+                applyAdaptiveInkIfNeeded(to: label)
+                continue
+            }
+            if !(sub is UIControl) && !(sub is UIImageView) {
+                clearBackgroundIfNeeded(sub)
+                clearTopChromeSublayers(in: sub, depth: depth + 1)
+            }
+        }
+    }
+
+    private func clearHeaderSubtree(_ root: UIView, depth: Int) {
+        guard depth < 5, !root.isHidden, root.alpha > 0.05 else { return }
+        if String(describing: type(of: root)).hasPrefix("LK") { return }
+        if let label = root as? UILabel {
+            applyAdaptiveInkIfNeeded(to: label)
+            return
+        }
+        if root is UIImageView || root is UIControl {
+            return
+        }
+        clearBackgroundIfNeeded(root)
+        for sub in root.subviews {
+            clearHeaderSubtree(sub, depth: depth + 1)
+        }
+    }
+
+    private func applyAdaptiveInkIfNeeded(to label: UILabel) {
+        guard lastHasWallpaper else { return }
+        if savedLabelColors.object(forKey: label) == nil {
+            savedLabelColors.setObject(SavedLabelBox(SavedLabelColor(textColor: label.textColor)), forKey: label)
+            recoloredLabels.add(label)
+        }
+        guard let original = savedLabelColors.object(forKey: label)?.value.textColor else { return }
+        let resolved = original.resolvedColor(with: label.traitCollection)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0, w: CGFloat = 0
+        let lum: Double
+        if resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            lum = WCAGContrastChecker.relativeLuminance(r: Double(r), g: Double(g), b: Double(b))
+        } else if resolved.getWhite(&w, alpha: &a) {
+            lum = WCAGContrastChecker.relativeLuminance(r: Double(w), g: Double(w), b: Double(w))
+        } else {
+            return
+        }
+        if lastStyle.useDarkInkSurface && lum < 0.42 {
+            // Preserve secondary hierarchy: very dark titles -> pure soft white, muted grey subtitles -> 74% white.
+            let targetAlpha: CGFloat = lum < 0.12 ? 0.96 : 0.74
+            label.textColor = UIColor(white: 1.0, alpha: targetAlpha)
+        } else if !lastStyle.useDarkInkSurface && lum > 0.65 {
+            label.textColor = UIColor(white: 0.08, alpha: lum > 0.85 ? 0.94 : 0.68)
+        }
     }
 
     private func containsScrollView(_ root: UIView, depth: Int) -> Bool {

@@ -93,8 +93,17 @@ public final class LKBackdropManager {
     private let backdropView = LKBackdropCanvasView()
     private weak var mountedHostView: UIView?
 
-    /// Stores original backgroundColor of host containers gently cleared so rollback is lossless.
-    private let savedBackgroundColors = NSMapTable<UIView, UIColor>.weakToStrongObjects()
+    /// Stores original background colors (UIView + CALayer) of host containers gently cleared for lossless rollback.
+    private struct SavedColors {
+        let viewBackground: UIColor?
+        let layerBackground: CGColor?
+        let isOpaque: Bool
+    }
+    private final class SavedColorsBox {
+        let value: SavedColors
+        init(_ value: SavedColors) { self.value = value }
+    }
+    private let savedBackgroundColors = NSMapTable<UIView, SavedColorsBox>.weakToStrongObjects()
     private var clearedContainerViews: [WeakViewBox] = []
 
     public private(set) var currentDecision: LKResolvedBackdropDecision = LKResolvedBackdropDecision(
@@ -154,10 +163,11 @@ public final class LKBackdropManager {
                 backdropView.trailingAnchor.constraint(equalTo: hostRootView.trailingAnchor),
                 backdropView.bottomAnchor.constraint(equalTo: hostRootView.bottomAnchor),
             ])
-            makeTopLevelScrollContainersTransparent(in: hostRootView)
         } else if hostRootView.subviews.first !== backdropView {
             hostRootView.sendSubviewToBack(backdropView)
         }
+        // Always ensure structural scroll/wrapper containers remain transparent across lazy host updates.
+        makeTopLevelScrollContainersTransparent(in: hostRootView)
 
         backdropView.setCustomPhotoWallpaper(image, precomputedZones: rawZones)
         backdropView.updateAdjustments(
@@ -174,34 +184,52 @@ public final class LKBackdropManager {
         mountedHostView = nil
         for box in clearedContainerViews {
             guard let view = box.view else { continue }
-            if let original = savedBackgroundColors.object(forKey: view) {
-                view.backgroundColor = original
+            if let original = savedBackgroundColors.object(forKey: view)?.value {
+                view.backgroundColor = original.viewBackground
+                view.layer.backgroundColor = original.layerBackground
+                view.isOpaque = original.isOpaque
             }
         }
         clearedContainerViews.removeAll()
         savedBackgroundColors.removeAllObjects()
     }
 
-    /// Makes direct top-level scroll containers (`UITableView` / `UICollectionView`) reveal the fixed wallpaper
+    /// Makes direct top-level structural wrappers and scroll containers reveal the fixed wallpaper
     /// underneath while preserving original colors for exact rollback. Never touches video/media player views.
     private func makeTopLevelScrollContainersTransparent(in root: UIView) {
         clearBackgroundSafely(root)
-        for sub in root.subviews {
-            if sub === backdropView { continue }
-            if String(describing: type(of: sub)).hasPrefix("LK") { continue }
-            if sub is UITableView || sub is UICollectionView {
-                clearBackgroundSafely(sub)
+        func walk(_ container: UIView, depth: Int) {
+            guard depth < 3 else { return }
+            for sub in container.subviews {
+                if sub === backdropView { continue }
+                if String(describing: type(of: sub)).hasPrefix("LK") { continue }
+                if sub is UIImageView || sub is UILabel || sub is UIControl { continue }
+                let matchesWidth = sub.bounds.width >= max(1, root.bounds.width * 0.85)
+                if sub is UITableView || sub is UICollectionView || (matchesWidth && sub.bounds.height >= root.bounds.height * 0.40) {
+                    clearBackgroundSafely(sub)
+                    walk(sub, depth: depth + 1)
+                }
             }
         }
+        walk(root, depth: 0)
     }
 
     private func clearBackgroundSafely(_ view: UIView) {
-        guard let existing = view.backgroundColor, existing != .clear else { return }
+        let viewBg = view.backgroundColor
+        let layerBg = view.layer.backgroundColor
+        let hasOpaqueViewBg = (viewBg != nil && viewBg != .clear)
+        let hasOpaqueLayerBg = (layerBg != nil && (layerBg?.alpha ?? 0) > 0.01)
+        guard hasOpaqueViewBg || hasOpaqueLayerBg else { return }
         if savedBackgroundColors.object(forKey: view) == nil {
-            savedBackgroundColors.setObject(existing, forKey: view)
+            savedBackgroundColors.setObject(
+                SavedColorsBox(SavedColors(viewBackground: viewBg, layerBackground: layerBg, isOpaque: view.isOpaque)),
+                forKey: view
+            )
             clearedContainerViews.append(WeakViewBox(view: view))
         }
         view.backgroundColor = .clear
+        view.layer.backgroundColor = nil
+        view.isOpaque = false
     }
 }
 

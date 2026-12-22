@@ -634,6 +634,13 @@ final class M2HostAndSettingsTests: XCTestCase {
         // Settings detail controller is fail-closed excluded so floating dock stays hidden.
         XCTAssertTrue(LKHostSceneClassifier.isExcludedClass("LKSettingsDetailViewController"))
 
+        // Comment / share / live overlay panels must hide the floating dock.
+        XCTAssertTrue(LKHostSceneClassifier.isExcludedOverlayClass("AWECommentContainerViewController"))
+        XCTAssertTrue(LKHostSceneClassifier.isExcludedOverlayClass("AWECommentListViewController"))
+        XCTAssertTrue(LKHostSceneClassifier.isExcludedOverlayClass("AWECommentPanelView"))
+        XCTAssertTrue(LKHostSceneClassifier.isExcludedOverlayClass("AWESharePanelViewController"))
+        XCTAssertFalse(LKHostSceneClassifier.isExcludedOverlayClass("AWEFeedTableViewController"))
+
         // Menu catalog & live search filtering.
         let allSections = LKSettingsMenuCatalog.filteredSections(query: "")
         XCTAssertEqual(allSections.map(\.title), ["视觉与美化", "诊断与维护"])

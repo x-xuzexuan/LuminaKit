@@ -236,7 +236,15 @@ public enum LKHostSceneClassifier {
         "scanview",
         "webview",
         "awesearch",
+        "awecomment",
         "awecommentpanel",
+        "commentlist",
+        "commentcontainer",
+        "commentsheet",
+        "commentpanel",
+        "commentview",
+        "awesharepanel",
+        "sharepanel",
         "aweliveaudience",
         "aweliveroom",
         "aweimagebrowser",
@@ -311,6 +319,28 @@ public enum LKHostSceneClassifier {
     public static func isExcludedClass(_ className: String) -> Bool {
         let lowered = className.lowercased()
         return excludedClassTokens.contains { lowered.contains($0) }
+    }
+
+    /// Returns `true` when the given view/controller class name represents an overlay panel
+    /// (such as Douyin's animated half-sheet Comment panel) that sits over a root tab without replacing it.
+    public static func isExcludedOverlayClass(_ className: String) -> Bool {
+        let lowered = className.lowercased()
+        let overlayTokens = [
+            "awecomment",
+            "commentpanel",
+            "commentcontainer",
+            "commentlist",
+            "commentsheet",
+            "commentinput",
+            "awesharepanel",
+            "sharepanel",
+            "aweliveroom",
+            "aweliveaudience",
+            "awesearch",
+            "aweimagebrowser",
+            "awephotobrowser",
+        ]
+        return overlayTokens.contains { lowered.contains($0) }
     }
 
     /// Maps a visible UIKit tab label to one of the 4 canonical dock tabs.

@@ -158,6 +158,9 @@ private final class LKSettingsEntryHeaderView: UIView {
     private var cardTrailingConstraint: NSLayoutConstraint!
     private var sectionLeadingConstraint: NSLayoutConstraint!
     private var currentInset: CGFloat = 16
+    private var currentCardBackground: UIColor?
+    private var currentTableBackground: UIColor?
+    private var customHeaderColor: UIColor?
 
     var onTap: (() -> Void)?
 
@@ -286,7 +289,13 @@ private final class LKSettingsEntryHeaderView: UIView {
         }
     }
 
-    func updateMetrics(horizontalInset: CGFloat, cornerRadius: CGFloat?, cardBackground: UIColor?, headerColor: UIColor?) {
+    func updateMetrics(
+        horizontalInset: CGFloat,
+        cornerRadius: CGFloat?,
+        cardBackground: UIColor?,
+        headerColor: UIColor?,
+        tableBackground: UIColor? = nil
+    ) {
         let clampedInset = LKSettingsEntryFormatting.sanitizedCardInset(horizontalInset)
         if abs(clampedInset - currentInset) > 0.5 {
             currentInset = clampedInset
@@ -297,21 +306,74 @@ private final class LKSettingsEntryHeaderView: UIView {
         if let cornerRadius, cornerRadius >= 8, cornerRadius <= 24 {
             cardControl.layer.cornerRadius = cornerRadius
         }
-        if let cardBackground, !cardControl.isHighlighted {
-            cardControl.backgroundColor = cardBackground
+        if let cardBackground {
+            currentCardBackground = cardBackground
+            if !cardControl.isHighlighted {
+                cardControl.backgroundColor = cardBackground
+            }
+        }
+        if let tableBackground {
+            currentTableBackground = tableBackground
         }
         if let headerColor {
-            sectionLabel.textColor = headerColor
+            customHeaderColor = headerColor
         }
+        applyTheme()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        applyTheme()
+    }
+
+    private func resolvedLuminance(of color: UIColor?) -> Double? {
+        guard let color else { return nil }
+        let resolved = color.resolvedColor(with: traitCollection)
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        if resolved.getRed(&r, green: &g, blue: &b, alpha: &a), a >= 0.35 {
+            return WCAGContrastChecker.relativeLuminance(r: Double(r), g: Double(g), b: Double(b))
+        }
+        var w: CGFloat = 0
+        if resolved.getWhite(&w, alpha: &a), a >= 0.35 {
+            return WCAGContrastChecker.relativeLuminance(r: Double(w), g: Double(w), b: Double(w))
+        }
+        return nil
     }
 
     private func applyTheme() {
-        cardControl.backgroundColor = defaultCardBackgroundColor()
-        iconView.tintColor = .label
-        titleLabel.textColor = .label
-        versionLabel.textColor = .secondaryLabel
-        chevronView.tintColor = .tertiaryLabel
-        sectionLabel.textColor = .secondaryLabel
+        let bgColor = currentCardBackground ?? defaultCardBackgroundColor()
+        if !cardControl.isHighlighted {
+            cardControl.backgroundColor = bgColor
+        }
+        let cardLum = resolvedLuminance(of: bgColor)
+            ?? (traitCollection.userInterfaceStyle == .dark ? 0.12 : 0.96)
+        let isLightCard = cardLum >= 0.55
+
+        // Compute foreground colors directly from the RESOLVED card surface luminance so Douyin's
+        // in-app Light theme inside a Dark trait can NEVER produce invisible white-on-white text.
+        let primaryInk = isLightCard ? UIColor(white: 0.08, alpha: 1.0) : UIColor(white: 0.96, alpha: 1.0)
+        let secondaryInk = isLightCard ? UIColor(white: 0.42, alpha: 1.0) : UIColor(white: 0.68, alpha: 1.0)
+        let chevronInk = isLightCard ? UIColor(white: 0.56, alpha: 1.0) : UIColor(white: 0.52, alpha: 1.0)
+
+        iconView.tintColor = primaryInk
+        titleLabel.textColor = primaryInk
+        versionLabel.textColor = secondaryInk
+        chevronView.tintColor = chevronInk
+
+        let tableLum = resolvedLuminance(of: currentTableBackground) ?? cardLum
+        let isLightTable = tableLum >= 0.55
+        if let customHeaderColor,
+           let headerLum = resolvedLuminance(of: customHeaderColor),
+           abs(headerLum - tableLum) >= 0.25 {
+            sectionLabel.textColor = customHeaderColor
+        } else {
+            sectionLabel.textColor = isLightTable
+                ? UIColor(white: 0.44, alpha: 1.0)
+                : UIColor(white: 0.62, alpha: 1.0)
+        }
     }
 
     private func defaultCardBackgroundColor() -> UIColor {
@@ -448,7 +510,8 @@ public final class LKHostSettingsEntryInjector {
             horizontalInset: detectedInset,
             cornerRadius: detectedRadius,
             cardBackground: detectedBg,
-            headerColor: detectedHeaderColor
+            headerColor: detectedHeaderColor,
+            tableBackground: tableView.backgroundColor
         )
     }
 

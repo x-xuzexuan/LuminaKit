@@ -54,6 +54,7 @@ public final class LKHostLifecycleObserver {
     public var recallVaultSummaryProvider: (() -> String)?
 
     public private(set) var isInstalled: Bool = false
+    public private(set) var isExcludedOverlayVisible: Bool = false
     public private(set) var activeViewController: UIViewController?
     public private(set) var diagnosticSnapshot: LKHostDiagnosticSnapshot = LKHostDiagnosticSnapshot()
 
@@ -105,10 +106,11 @@ public final class LKHostLifecycleObserver {
         return true
     }
 
-    /// 0.5s lightweight guard tick: only inspects if the bound bar was replaced or detached.
+    /// 0.25s lightweight guard tick: reinforces host-bar shield AND detects animated overlay panels
+    /// (such as Douyin's Comment sheet) that mount without firing `viewDidAppear`.
     private func startShieldGuard() {
         guard shieldTimer == nil else { return }
-        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.shieldTick()
             }
@@ -119,9 +121,58 @@ public final class LKHostLifecycleObserver {
 
     private func shieldTick() {
         guard isInstalled else { return }
-        if LKHostTabBarSuppressor.shared.reinforceIfNeeded() {
+        var needsInspect = LKHostTabBarSuppressor.shared.reinforceIfNeeded()
+        if let window = activeKeyWindow() {
+            let overlayNow = detectExcludedOverlay(in: window)
+            if overlayNow != isExcludedOverlayVisible {
+                isExcludedOverlayVisible = overlayNow
+                needsInspect = true
+            }
+        }
+        if needsInspect {
             scheduleInspection()
         }
+    }
+
+    public func detectExcludedOverlay(in window: UIWindow?) -> Bool {
+        guard let window else { return false }
+        func scanVCs(_ vc: UIViewController, depth: Int) -> Bool {
+            guard depth < 6 else { return false }
+            let cls = NSStringFromClass(type(of: vc))
+            if LKHostSceneClassifier.isExcludedOverlayClass(cls),
+               let v = vc.viewIfLoaded, !v.isHidden, v.alpha > 0.05,
+               v.bounds.height >= 140, v.bounds.width >= window.bounds.width * 0.60 {
+                return true
+            }
+            if let presented = vc.presentedViewController, !presented.isBeingDismissed,
+               scanVCs(presented, depth: depth + 1) {
+                return true
+            }
+            for child in vc.children {
+                if scanVCs(child, depth: depth + 1) { return true }
+            }
+            return false
+        }
+        if let root = window.rootViewController, scanVCs(root, depth: 0) {
+            return true
+        }
+        // Also inspect overlay views added directly to `window` or root container without child VC registration.
+        func scanViews(_ view: UIView, depth: Int) -> Bool {
+            guard depth < 5, !view.isHidden, view.alpha > 0.05 else { return false }
+            let cls = NSStringFromClass(type(of: view))
+            if cls.hasPrefix("LK") { return false }
+            if depth >= 1 && LKHostSceneClassifier.isExcludedOverlayClass(cls) {
+                let frame = view.convert(view.bounds, to: window)
+                if frame.height >= 140 && frame.width >= window.bounds.width * 0.60 && frame.maxY >= window.bounds.height * 0.55 {
+                    return true
+                }
+            }
+            for sub in view.subviews {
+                if scanViews(sub, depth: depth + 1) { return true }
+            }
+            return false
+        }
+        return scanViews(window, depth: 0)
     }
 
     public func recordActionDiagnostic(_ text: String) {
@@ -203,6 +254,7 @@ public final class LKHostLifecycleObserver {
         let tabSnapshot = tabBarAdapter.refresh(in: window)
         let leafVC = rawTopVC
         activeViewController = leafVC
+        isExcludedOverlayVisible = detectExcludedOverlay(in: window)
 
         let scope: SceneScope
         let topClassName: String

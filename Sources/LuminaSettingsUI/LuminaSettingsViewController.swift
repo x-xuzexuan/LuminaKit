@@ -21,6 +21,9 @@ public final class LuminaSettingsViewController: UIViewController, UISheetPresen
     private let wallpaperStore: LKWallpaperStore
     private let diagnosticProvider: () -> LKHostDiagnosticSnapshot
     private let explicitProfile: LKHostUserProfile?
+    /// Optional host UI polarity captured from the presenting screen (e.g. Douyin Settings in-app Light theme
+    /// while the window carries a Dark override) so `.system` appearance matches what the user actually sees.
+    public var preferredHostInterfaceStyle: UIUserInterfaceStyle?
 
     public var onRequestClose: (() -> Void)?
     public var onPreviewDMBanner: (() -> Void)?
@@ -144,12 +147,32 @@ public final class LuminaSettingsViewController: UIViewController, UISheetPresen
         onDidDismiss?()
     }
 
+    private func resolvedEffectiveSystemStyle() -> UIUserInterfaceStyle {
+        if let screenStyle = view.window?.windowScene?.screen.traitCollection.userInterfaceStyle,
+           screenStyle != .unspecified {
+            return screenStyle
+        }
+        if let host = preferredHostInterfaceStyle, host != .unspecified {
+            return host
+        }
+        return traitCollection.userInterfaceStyle
+    }
+
     private func syncAppearanceOverride() {
         switch configStore.config.appearanceMode {
-        case .system: overrideUserInterfaceStyle = .unspecified
-        case .light: overrideUserInterfaceStyle = .light
-        case .dark: overrideUserInterfaceStyle = .dark
+        case .system:
+            // Respect the real iOS system style (never let a host window override trap Settings in Dark mode).
+            let target = resolvedEffectiveSystemStyle()
+            overrideUserInterfaceStyle = target
+            navigationController?.overrideUserInterfaceStyle = target
+        case .light:
+            overrideUserInterfaceStyle = .light
+            navigationController?.overrideUserInterfaceStyle = .light
+        case .dark:
+            overrideUserInterfaceStyle = .dark
+            navigationController?.overrideUserInterfaceStyle = .dark
         }
+        applyTheme()
     }
 
     private func registerObservers() {
@@ -350,21 +373,24 @@ public final class LuminaSettingsViewController: UIViewController, UISheetPresen
     }
 
     private func applyTheme() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
+        let isDark = (overrideUserInterfaceStyle == .dark)
+            || (overrideUserInterfaceStyle == .unspecified && traitCollection.userInterfaceStyle == .dark)
         let bg = isDark ? UIColor.black : UIColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1.0)
         let cardBg = isDark ? UIColor(white: 0.11, alpha: 1.0) : UIColor.white
+        let primaryInk: UIColor = isDark ? .white : UIColor(white: 0.08, alpha: 1.0)
+        let secondaryInk: UIColor = isDark ? UIColor(white: 0.65, alpha: 1.0) : UIColor(white: 0.42, alpha: 1.0)
         view.backgroundColor = bg
         backButton.backgroundColor = cardBg
-        backButton.tintColor = .label
+        backButton.tintColor = primaryInk
         searchContainer.backgroundColor = cardBg
-        searchField.textColor = .label
+        searchField.textColor = primaryInk
         searchField.attributedPlaceholder = NSAttributedString(
             string: "搜索",
-            attributes: [.foregroundColor: UIColor.secondaryLabel]
+            attributes: [.foregroundColor: secondaryInk]
         )
-        nameLabel.textColor = .label
-        idLabel.textColor = .secondaryLabel
-        bioLabel.textColor = .secondaryLabel
+        nameLabel.textColor = primaryInk
+        idLabel.textColor = secondaryInk
+        bioLabel.textColor = secondaryInk
     }
 
     // MARK: - Profile Header
@@ -422,7 +448,8 @@ public final class LuminaSettingsViewController: UIViewController, UISheetPresen
         let sections = LKSettingsMenuCatalog.filteredSections(query: activeQuery)
         emptyStateLabel.isHidden = !sections.isEmpty
 
-        let isDark = traitCollection.userInterfaceStyle == .dark
+        let isDark = (overrideUserInterfaceStyle == .dark)
+            || (overrideUserInterfaceStyle == .unspecified && traitCollection.userInterfaceStyle == .dark)
         let cardBg = isDark ? UIColor.secondarySystemGroupedBackground : UIColor.white
         let cfg = configStore.config
 
@@ -588,7 +615,8 @@ public final class LuminaSettingsViewController: UIViewController, UISheetPresen
             configStore: configStore,
             wallpaperStore: wallpaperStore,
             diagnosticProvider: diagnosticProvider,
-            onPreviewDMBanner: onPreviewDMBanner
+            onPreviewDMBanner: onPreviewDMBanner,
+            preferredHostInterfaceStyle: preferredHostInterfaceStyle
         )
         if let nav = navigationController {
             nav.pushViewController(detailVC, animated: true)
@@ -757,6 +785,7 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
     private let wallpaperStore: LKWallpaperStore
     private let diagnosticProvider: () -> LKHostDiagnosticSnapshot
     private let onPreviewDMBanner: (() -> Void)?
+    private let preferredHostInterfaceStyle: UIUserInterfaceStyle?
 
     private let backdropView = LKBackdropCanvasView()
     private let scrollView = UIScrollView()
@@ -844,7 +873,8 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         configStore: LuminaConfigStore,
         wallpaperStore: LKWallpaperStore,
         diagnosticProvider: @escaping () -> LKHostDiagnosticSnapshot,
-        onPreviewDMBanner: (() -> Void)? = nil
+        onPreviewDMBanner: (() -> Void)? = nil,
+        preferredHostInterfaceStyle: UIUserInterfaceStyle? = nil
     ) {
         self.destination = destination
         self.pageTitle = title
@@ -852,6 +882,7 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         self.wallpaperStore = wallpaperStore
         self.diagnosticProvider = diagnosticProvider
         self.onPreviewDMBanner = onPreviewDMBanner
+        self.preferredHostInterfaceStyle = preferredHostInterfaceStyle
         super.init(nibName: nil, bundle: nil)
         hidesBottomBarWhenPushed = true
     }
@@ -1514,10 +1545,19 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         isSyncingUI = true
 
         switch cfg.appearanceMode {
-        case .system: overrideUserInterfaceStyle = .unspecified
+        case .system:
+            if let screenStyle = view.window?.windowScene?.screen.traitCollection.userInterfaceStyle,
+               screenStyle != .unspecified {
+                overrideUserInterfaceStyle = screenStyle
+            } else if let host = preferredHostInterfaceStyle, host != .unspecified {
+                overrideUserInterfaceStyle = host
+            } else {
+                overrideUserInterfaceStyle = .unspecified
+            }
         case .light: overrideUserInterfaceStyle = .light
         case .dark: overrideUserInterfaceStyle = .dark
         }
+        applyTheme()
 
         masterSwitch?.isOn = cfg.masterEnabled
         dockSwitch?.isOn = cfg.glassDockEnabled

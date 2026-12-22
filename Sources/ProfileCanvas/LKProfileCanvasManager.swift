@@ -7,14 +7,37 @@ import LKGlassKit
 /// mounted behind the Self Profile info block ONLY in `.selfFull` mode.
 @MainActor
 private final class LKProfileHeaderGlassView: UIView {
+    private let blurView = UIVisualEffectView(effect: nil)
+    private let tintView = UIView()
     private var leadingConstraint: NSLayoutConstraint?
     private var trailingConstraint: NSLayoutConstraint?
+    private var appliedIsDark: Bool?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         layer.cornerCurve = .continuous
         clipsToBounds = true
+
+        blurView.translatesAutoresizingMaskIntoConstraints = false
+        blurView.isUserInteractionEnabled = false
+        addSubview(blurView)
+
+        tintView.translatesAutoresizingMaskIntoConstraints = false
+        tintView.isUserInteractionEnabled = false
+        addSubview(tintView)
+
+        NSLayoutConstraint.activate([
+            blurView.topAnchor.constraint(equalTo: topAnchor),
+            blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            tintView.topAnchor.constraint(equalTo: topAnchor),
+            tintView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            tintView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            tintView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
     }
 
     @available(*, unavailable)
@@ -49,7 +72,15 @@ private final class LKProfileHeaderGlassView: UIView {
     }
 
     func apply(style: LKProfileSurfaceStyle) {
-        backgroundColor = UIColor(white: style.fillWhite, alpha: style.fillAlpha)
+        if appliedIsDark != style.useDarkInkSurface || blurView.effect == nil {
+            appliedIsDark = style.useDarkInkSurface
+            let blurStyle: UIBlurEffect.Style = style.useDarkInkSurface
+                ? .systemUltraThinMaterialDark
+                : .systemUltraThinMaterialLight
+            blurView.effect = UIBlurEffect(style: blurStyle)
+        }
+        backgroundColor = .clear
+        tintView.backgroundColor = UIColor(white: style.fillWhite, alpha: style.fillAlpha)
         layer.cornerRadius = CGFloat(style.cornerRadius)
         layer.borderWidth = CGFloat(style.borderWidth)
         layer.borderColor = UIColor(white: style.borderWhite, alpha: style.borderAlpha).cgColor
@@ -71,10 +102,21 @@ public final class LKProfileCanvasManager {
 
     private struct SavedViewState {
         let backgroundColor: UIColor?
+        let layerBackgroundColor: CGColor?
+        let alpha: CGFloat
         let isOpaque: Bool
         let cornerRadius: CGFloat
         let borderWidth: CGFloat
         let borderColor: CGColor?
+    }
+
+    private struct SavedLabelColor {
+        let textColor: UIColor?
+    }
+
+    private final class SavedLabelBox {
+        let value: SavedLabelColor
+        init(_ value: SavedLabelColor) { self.value = value }
     }
 
     private final class SavedViewBox {
@@ -105,6 +147,8 @@ public final class LKProfileCanvasManager {
     private var protectedButtonsCount = 0
 
     private let savedViewStates = NSMapTable<UIView, SavedViewBox>.weakToStrongObjects()
+    private let savedLabelColors = NSMapTable<UILabel, SavedLabelBox>.weakToStrongObjects()
+    private let recoloredLabels = NSHashTable<UILabel>.weakObjects()
     private let clearedViews = NSHashTable<UIView>.weakObjects()
     private let clearedChrome = NSHashTable<UIView>.weakObjects()
     private let headerCards = NSMapTable<UIView, LKProfileHeaderGlassView>.weakToStrongObjects()
@@ -196,12 +240,22 @@ public final class LKProfileCanvasManager {
         for view in clearedViews.allObjects {
             if let saved = savedViewStates.object(forKey: view)?.value {
                 view.backgroundColor = saved.backgroundColor
+                view.layer.backgroundColor = saved.layerBackgroundColor
+                view.alpha = saved.alpha
                 view.isOpaque = saved.isOpaque
                 view.layer.cornerRadius = saved.cornerRadius
                 view.layer.borderWidth = saved.borderWidth
                 view.layer.borderColor = saved.borderColor
             }
         }
+
+        for label in recoloredLabels.allObjects {
+            if let saved = savedLabelColors.object(forKey: label)?.value {
+                label.textColor = saved.textColor
+            }
+        }
+        savedLabelColors.removeAllObjects()
+        recoloredLabels.removeAllObjects()
 
         savedViewStates.removeAllObjects()
         clearedViews.removeAllObjects()
@@ -305,6 +359,28 @@ public final class LKProfileCanvasManager {
                 return
             }
 
+            if let label = view as? UILabel {
+                if mode == .selfFull && hasWallpaper {
+                    applyAdaptiveInkIfNeeded(to: label)
+                }
+                return
+            }
+
+            let frameInWin = view.convert(view.bounds, to: window)
+
+            // In Self Profile over custom wallpaper, gently fade the top cover banner image
+            // so the custom wallpaper covers 100% of the screen edge-to-edge (no alien block masking top).
+            if mode == .selfFull && hasWallpaper,
+               let imageView = view as? UIImageView,
+               frameInWin.width >= window.bounds.width * 0.88,
+               frameInWin.height >= 120,
+               frameInWin.height <= window.bounds.height * 0.55,
+               frameInWin.minY <= 120 {
+                saveViewStateIfNeeded(imageView)
+                imageView.alpha = 0.12
+                return
+            }
+
             // Never enter or clear media grid cells (video/photo cover tiles).
             if let cell = view as? UICollectionViewCell,
                LKProfileElementFilter.isMediaGridCell(
@@ -328,7 +404,6 @@ public final class LKProfileCanvasManager {
                 }
             }
 
-            let frameInWin = view.convert(view.bounds, to: window)
             let hasScroll = containsScrollView(view, depth: 0)
             let hasProtectedBtn = containsProtectedActionButton(view, depth: 0)
 
@@ -337,7 +412,7 @@ public final class LKProfileCanvasManager {
                    frameInWindow: frameInWin,
                    windowBounds: window.bounds,
                    hasScrollContent: hasScroll,
-                   containsProtectedAction: hasProtectedBtn,
+                   containsProtectedAction: false,
                    isWindow: view === window
                ) {
                 if clearBackgroundIfNeeded(view) {
@@ -373,14 +448,14 @@ public final class LKProfileCanvasManager {
                 isLabel: view is UILabel,
                 isScrollView: view is UIScrollView,
                 isTextInput: (view is UITextField || view is UITextView),
-                containsProtectedAction: hasProtectedBtn,
+                containsProtectedAction: (mode == .otherGlassOnly ? hasProtectedBtn : false),
                 mode: mode
             ) {
                 // In `.selfFull` with glassHeaderCardEnabled, pick at most 1 clean header info container.
                 if mode == .selfFull,
                    lastConfig.profileCanvas.glassHeaderCardEnabled,
                    headerCardHost == nil,
-                   depth >= 1, depth <= 5,
+                   depth >= 1, depth <= 6,
                    LKProfileElementFilter.isGlassCardHeaderCandidate(
                        frameInWindow: frameInWin,
                        windowBounds: window.bounds,
@@ -389,7 +464,7 @@ public final class LKProfileCanvasManager {
                    ) {
                     headerCardHost = view
                 }
-                if depth <= 4 {
+                if depth <= 9 {
                     clearBackgroundIfNeeded(view)
                 }
             }
@@ -445,25 +520,59 @@ public final class LKProfileCanvasManager {
 
     @discardableResult
     private func clearBackgroundIfNeeded(_ view: UIView) -> Bool {
-        guard let existing = view.backgroundColor, existing != .clear else {
+        let existingViewBg = view.backgroundColor
+        let existingLayerBg = view.layer.backgroundColor
+        let hasOpaqueViewBg = (existingViewBg != nil && existingViewBg != .clear)
+        let hasOpaqueLayerBg = (existingLayerBg != nil && (existingLayerBg?.alpha ?? 0) > 0.01)
+        guard hasOpaqueViewBg || hasOpaqueLayerBg else {
             return false
         }
-        if savedViewStates.object(forKey: view) == nil {
-            savedViewStates.setObject(
-                SavedViewBox(SavedViewState(
-                    backgroundColor: existing,
-                    isOpaque: view.isOpaque,
-                    cornerRadius: view.layer.cornerRadius,
-                    borderWidth: view.layer.borderWidth,
-                    borderColor: view.layer.borderColor
-                )),
-                forKey: view
-            )
-            clearedViews.add(view)
-        }
+        saveViewStateIfNeeded(view)
         view.backgroundColor = .clear
+        view.layer.backgroundColor = nil
         view.isOpaque = false
         return true
+    }
+
+    private func saveViewStateIfNeeded(_ view: UIView) {
+        guard savedViewStates.object(forKey: view) == nil else { return }
+        savedViewStates.setObject(
+            SavedViewBox(SavedViewState(
+                backgroundColor: view.backgroundColor,
+                layerBackgroundColor: view.layer.backgroundColor,
+                alpha: view.alpha,
+                isOpaque: view.isOpaque,
+                cornerRadius: view.layer.cornerRadius,
+                borderWidth: view.layer.borderWidth,
+                borderColor: view.layer.borderColor
+            )),
+            forKey: view
+        )
+        clearedViews.add(view)
+    }
+
+    private func applyAdaptiveInkIfNeeded(to label: UILabel) {
+        if savedLabelColors.object(forKey: label) == nil {
+            savedLabelColors.setObject(SavedLabelBox(SavedLabelColor(textColor: label.textColor)), forKey: label)
+            recoloredLabels.add(label)
+        }
+        guard let original = savedLabelColors.object(forKey: label)?.value.textColor else { return }
+        let resolved = original.resolvedColor(with: label.traitCollection)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0, w: CGFloat = 0
+        let lum: Double
+        if resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            lum = WCAGContrastChecker.relativeLuminance(r: Double(r), g: Double(g), b: Double(b))
+        } else if resolved.getWhite(&w, alpha: &a) {
+            lum = WCAGContrastChecker.relativeLuminance(r: Double(w), g: Double(w), b: Double(w))
+        } else {
+            return
+        }
+        if lastStyle.useDarkInkSurface && lum < 0.42 {
+            let targetAlpha: CGFloat = lum < 0.12 ? 0.96 : 0.78
+            label.textColor = UIColor(white: 1.0, alpha: targetAlpha)
+        } else if !lastStyle.useDarkInkSurface && lum > 0.65 {
+            label.textColor = UIColor(white: 0.08, alpha: lum > 0.85 ? 0.94 : 0.72)
+        }
     }
 
     private func containsScrollView(_ root: UIView, depth: Int) -> Bool {
