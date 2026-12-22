@@ -1156,7 +1156,7 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         picker.dismiss(animated: true)
         guard let provider = results.first?.itemProvider,
               provider.hasItemConformingToTypeIdentifier("public.image") else { return }
-        provider.loadDataRepresentation(forTypeIdentifier("public.image") { [weak self] data, _ in
+        provider.loadDataRepresentation(forTypeIdentifier: "public.image") { [weak self] data, _ in
             guard let data else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
