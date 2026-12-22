@@ -170,7 +170,8 @@ public final class LKBackdropManager {
         } else if hostRootView.subviews.first !== backdropView {
             hostRootView.sendSubviewToBack(backdropView)
         }
-        // Clear opaque wrappers both inside `hostRootView` AND direct nav/tab ancestors up to window.
+        // Clear opaque wrappers both inside `hostRootView` (depth < 5 to eliminate frame-0 white flash)
+        // AND direct nav container up to window.
         makeTopLevelScrollContainersTransparent(in: hostRootView)
         if let navView = targetViewController?.navigationController?.viewIfLoaded,
            navView !== hostRootView {
@@ -207,13 +208,13 @@ public final class LKBackdropManager {
     private func makeTopLevelScrollContainersTransparent(in root: UIView) {
         clearBackgroundSafely(root)
         func walk(_ container: UIView, depth: Int) {
-            guard depth < 3 else { return }
+            guard depth < 5 else { return }
             for sub in container.subviews {
                 if sub === backdropView { continue }
                 if String(describing: type(of: sub)).hasPrefix("LK") { continue }
                 if sub is UIImageView || sub is UILabel || sub is UIControl { continue }
-                let matchesWidth = sub.bounds.width >= max(1, root.bounds.width * 0.85)
-                if sub is UITableView || sub is UICollectionView || (matchesWidth && sub.bounds.height >= root.bounds.height * 0.40) {
+                let matchesWidth = sub.bounds.width >= max(1, root.bounds.width * 0.80)
+                if sub is UITableView || sub is UICollectionView || (matchesWidth && sub.bounds.height >= root.bounds.height * 0.35) {
                     clearBackgroundSafely(sub)
                     walk(sub, depth: depth + 1)
                 }

@@ -98,12 +98,23 @@ public final class LKProfileCanvasManager {
         let borderColor: CGColor?
     }
 
+    private struct SavedLayerOpacity {
+        let opacity: Float
+        let isHidden: Bool
+    }
+
+    private final class SavedLayerBox {
+        let value: SavedLayerOpacity
+        init(_ value: SavedLayerOpacity) { self.value = value }
+    }
+
     private struct SavedLabelColor {
-        let textColor: UIColor?
+        let originalColor: UIColor?
+        var lastAppliedColor: UIColor?
     }
 
     private final class SavedLabelBox {
-        let value: SavedLabelColor
+        var value: SavedLabelColor
         init(_ value: SavedLabelColor) { self.value = value }
     }
 
@@ -136,6 +147,8 @@ public final class LKProfileCanvasManager {
     private var topCoverProbe: String = "none"
 
     private let savedViewStates = NSMapTable<UIView, SavedViewBox>.weakToStrongObjects()
+    private let savedLayerStates = NSMapTable<CALayer, SavedLayerBox>.weakToStrongObjects()
+    private let modifiedLayers = NSHashTable<CALayer>.weakObjects()
     private let savedLabelColors = NSMapTable<UILabel, SavedLabelBox>.weakToStrongObjects()
     private let recoloredLabels = NSHashTable<UILabel>.weakObjects()
     private let clearedViews = NSHashTable<UIView>.weakObjects()
@@ -240,9 +253,18 @@ public final class LKProfileCanvasManager {
             }
         }
 
+        for layer in modifiedLayers.allObjects {
+            if let saved = savedLayerStates.object(forKey: layer)?.value {
+                layer.opacity = saved.opacity
+                layer.isHidden = saved.isHidden
+            }
+        }
+        savedLayerStates.removeAllObjects()
+        modifiedLayers.removeAllObjects()
+
         for label in recoloredLabels.allObjects {
             if let saved = savedLabelColors.object(forKey: label)?.value {
-                label.textColor = saved.textColor
+                label.textColor = saved.originalColor
             }
         }
         savedLabelColors.removeAllObjects()
@@ -343,7 +365,7 @@ public final class LKProfileCanvasManager {
         var detectedCover = "none"
 
         func scan(_ view: UIView, depth: Int) {
-            guard depth < 11, !view.isHidden, view.alpha > 0.05 else { return }
+            guard depth < 14, !view.isHidden, view.alpha > 0.05 else { return }
             if String(describing: type(of: view)).hasPrefix("LK") { return }
 
             if let button = view as? UIButton,
@@ -362,18 +384,19 @@ public final class LKProfileCanvasManager {
             let frameInWin = view.convert(view.bounds, to: window)
 
             // In Self Profile over custom wallpaper, completely fade the top cover banner
-            // (UIImageView, UIVisualEffectView, OR custom UIView backed by layer.contents such as BDWebImage)
-            // so the custom wallpaper spans 100% edge-to-edge top to bottom without the green cover masking it.
+            // (UIImageView, UIVisualEffectView, BDWebImage layer.contents, or decorative gradient scrim
+            // subtrees that extend down behind the stats/tabs block up to ~68% of screen height)
+            // so the custom wallpaper spans 100% edge-to-edge without the cover masking it.
             if mode == .selfFull && hasWallpaper,
                frameInWin.width >= window.bounds.width * 0.80,
                frameInWin.height >= 96,
-               frameInWin.height <= window.bounds.height * 0.56,
+               frameInWin.height <= window.bounds.height * 0.68,
                frameInWin.maxY >= 80,
                frameInWin.minY <= 140 {
-                let isLeaf = view.subviews.isEmpty
-                let isTopBannerImage = (view is UIImageView) && isLeaf
-                let isTopBlur = (view is UIVisualEffectView) && view.subviews.count <= 1
-                let hasLayerImage = (view.layer.contents != nil && isLeaf && !(view is UILabel) && !(view is UIControl))
+                let isDecorative = isDecorativeBannerSubtree(view)
+                let isTopBannerImage = (view is UIImageView) && isDecorative
+                let isTopBlur = (view is UIVisualEffectView) && view.subviews.count <= 2 && isDecorative
+                let hasLayerImage = (view.layer.contents != nil && isDecorative && !(view is UILabel) && !(view is UIControl))
                 if isTopBannerImage || isTopBlur || hasLayerImage {
                     saveViewStateIfNeeded(view)
                     view.alpha = 0.0
@@ -382,10 +405,15 @@ public final class LKProfileCanvasManager {
                     }
                     return
                 }
+                if isDecorative, !(view is UIControl), !(view is UIScrollView) {
+                    hideGradientSublayersIfNeeded(in: view.layer)
+                }
             }
 
-            // Never enter or clear media grid cells (video/photo cover tiles).
+            // Never enter or clear tall media grid cells (video/photo cover tiles),
+            // while still allowing short horizontal tab-strip pills (`作品`/`日常`/`评价`) to receive ink updates.
             if let cell = view as? UICollectionViewCell,
+               cell.bounds.height >= 90,
                LKProfileElementFilter.isMediaGridCell(
                    frameWidth: cell.bounds.width,
                    frameHeight: cell.bounds.height,
@@ -467,7 +495,7 @@ public final class LKProfileCanvasManager {
                    ) {
                     headerCardHost = view
                 }
-                if depth <= 9 {
+                if depth <= 11 {
                     clearBackgroundIfNeeded(view)
                 }
             }
@@ -555,16 +583,74 @@ public final class LKProfileCanvasManager {
         clearedViews.add(view)
     }
 
+    private func isDecorativeBannerSubtree(_ root: UIView, depth: Int = 0) -> Bool {
+        if depth > 3 { return false }
+        for sub in root.subviews {
+            if sub is UIControl || sub is UILabel || sub is UIScrollView || sub is UITextField || sub is UITextView {
+                return false
+            }
+            if !isDecorativeBannerSubtree(sub, depth: depth + 1) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func hideGradientSublayersIfNeeded(in layer: CALayer) {
+        guard let sublayers = layer.sublayers else { return }
+        for sub in sublayers where sub is CAGradientLayer {
+            guard sub.bounds.width >= layer.bounds.width * 0.72,
+                  sub.bounds.height >= 64,
+                  !sub.isHidden, sub.opacity > 0.02 else { continue }
+            if savedLayerStates.object(forKey: sub) == nil {
+                savedLayerStates.setObject(
+                    SavedLayerBox(SavedLayerOpacity(opacity: sub.opacity, isHidden: sub.isHidden)),
+                    forKey: sub
+                )
+                modifiedLayers.add(sub)
+            }
+            sub.opacity = 0.0
+            sub.isHidden = true
+        }
+    }
+
     private func applyAdaptiveInkIfNeeded(to label: UILabel) {
-        if savedLabelColors.object(forKey: label) == nil {
-            savedLabelColors.setObject(SavedLabelBox(SavedLabelColor(textColor: label.textColor)), forKey: label)
+        // Refresh baseline if Douyin reassigned textColor (e.g. cell reuse / dynamic theme update).
+        let currentColor = label.textColor
+        let box: SavedLabelBox
+        if let existing = savedLabelColors.object(forKey: label) {
+            if let lastApplied = existing.value.lastAppliedColor,
+               let currentColor,
+               !colorsRoughlyEqual(currentColor, lastApplied) {
+                existing.value = SavedLabelColor(originalColor: currentColor, lastAppliedColor: nil)
+            }
+            box = existing
+        } else {
+            box = SavedLabelBox(SavedLabelColor(originalColor: currentColor, lastAppliedColor: nil))
+            savedLabelColors.setObject(box, forKey: label)
             recoloredLabels.add(label)
         }
-        guard let original = savedLabelColors.object(forKey: label)?.value.textColor else { return }
+        guard let original = box.value.originalColor else { return }
+        // Never overwrite vivid badge/pill labels or labels sitting inside vividly colored chips.
+        if hasVividPillAncestor(label) {
+            if box.value.lastAppliedColor != nil {
+                label.textColor = original
+                box.value.lastAppliedColor = nil
+            }
+            return
+        }
         let resolved = original.resolvedColor(with: label.traitCollection)
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0, w: CGFloat = 0
         let lum: Double
         if resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            let spread = max(r, max(g, b)) - min(r, min(g, b))
+            if spread >= 0.28 {
+                if box.value.lastAppliedColor != nil {
+                    label.textColor = original
+                    box.value.lastAppliedColor = nil
+                }
+                return
+            }
             lum = WCAGContrastChecker.relativeLuminance(r: Double(r), g: Double(g), b: Double(b))
         } else if resolved.getWhite(&w, alpha: &a) {
             lum = WCAGContrastChecker.relativeLuminance(r: Double(w), g: Double(w), b: Double(w))
@@ -573,10 +659,57 @@ public final class LKProfileCanvasManager {
         }
         if lastStyle.useDarkInkSurface && lum < 0.42 {
             let targetAlpha: CGFloat = lum < 0.12 ? 0.96 : 0.78
-            label.textColor = UIColor(white: 1.0, alpha: targetAlpha)
+            let next = UIColor(white: 1.0, alpha: targetAlpha)
+            label.textColor = next
+            box.value.lastAppliedColor = next
         } else if !lastStyle.useDarkInkSurface && lum > 0.65 {
-            label.textColor = UIColor(white: 0.08, alpha: lum > 0.85 ? 0.94 : 0.72)
+            let next = UIColor(white: 0.08, alpha: lum > 0.85 ? 0.94 : 0.72)
+            label.textColor = next
+            box.value.lastAppliedColor = next
+        } else if box.value.lastAppliedColor != nil {
+            label.textColor = original
+            box.value.lastAppliedColor = nil
         }
+    }
+
+    private func hasVividPillAncestor(_ label: UILabel) -> Bool {
+        var cursor = label.superview
+        var hops = 0
+        while let view = cursor, hops < 2 {
+            if let bg = view.backgroundColor?.resolvedColor(with: view.traitCollection),
+               isVividOpaqueColor(bg) {
+                return true
+            }
+            if let layerBg = view.layer.backgroundColor,
+               isVividOpaqueColor(UIColor(cgColor: layerBg)) {
+                return true
+            }
+            cursor = view.superview
+            hops += 1
+        }
+        return false
+    }
+
+    private func isVividOpaqueColor(_ color: UIColor) -> Bool {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a), a >= 0.65 else {
+            return false
+        }
+        return (max(r, max(g, b)) - min(r, min(g, b))) >= 0.28
+    }
+
+    private func colorsRoughlyEqual(_ a: UIColor, _ b: UIColor) -> Bool {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        if a.getRed(&r1, green: &g1, blue: &b1, alpha: &a1),
+           b.getRed(&r2, green: &g2, blue: &b2, alpha: &a2) {
+            return abs(r1 - r2) < 0.02 && abs(g1 - g2) < 0.02 && abs(b1 - b2) < 0.02 && abs(a1 - a2) < 0.02
+        }
+        var w1: CGFloat = 0, w2: CGFloat = 0
+        if a.getWhite(&w1, alpha: &a1), b.getWhite(&w2, alpha: &a2) {
+            return abs(w1 - w2) < 0.02 && abs(a1 - a2) < 0.02
+        }
+        return a == b
     }
 
     private func containsScrollView(_ root: UIView, depth: Int) -> Bool {
