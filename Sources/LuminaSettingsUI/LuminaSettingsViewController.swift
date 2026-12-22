@@ -521,6 +521,8 @@ public final class LuminaSettingsViewController: UIViewController, UISheetPresen
             return config.messagesCanvasEnabled ? "已开启" : "已关闭"
         case .profileAndFriends:
             return config.profileCanvasEnabled ? "已开启" : "已关闭"
+        case .xStylePlayer:
+            return config.xHomeFeedEnabled ? "已开启" : "已关闭"
         case .diagnosticsAndReset:
             return LKSettingsEntryFormatting.shortVersionBadge(from: LuminaVersion.semanticVersion)
         default:
@@ -811,6 +813,20 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
     private var profileHeaderChromeSwitch: UISwitch?
     private var profileTabStripSwitch: UISwitch?
 
+    private var xSkinEnabledSwitch: UISwitch?
+    private var xHomeLayoutSeg: UISegmentedControl?
+    private var xRailStyleSeg: UISegmentedControl?
+    private var xBottomScrimSwitch: UISwitch?
+    private var xBottomHeightSlider: UISlider?
+    private var xBottomHeightLabel: UILabel?
+    private var xBottomOpacitySlider: UISlider?
+    private var xBottomOpacityLabel: UILabel?
+    private var xTopScrimSwitch: UISwitch?
+    private var xTopOpacitySlider: UISlider?
+    private var xTopOpacityLabel: UILabel?
+    private var xClearBottomSlabSwitch: UISwitch?
+    private var xRailBorderSwitch: UISwitch?
+
     private let diagnosticLabel = UILabel()
     private var isSyncingUI = false
 
@@ -945,6 +961,8 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
             buildMessagesCanvasSection()
         case .profileAndFriends:
             buildProfileCanvasSection()
+        case .xStylePlayer:
+            buildXTimelineSkinSection()
         case .diagnosticsAndReset:
             buildDiagnosticsSection()
         default:
@@ -1254,6 +1272,95 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         contentStack.addArrangedSubview(card)
     }
 
+    private func buildXTimelineSkinSection() {
+        let (card, body) = makeCard(
+            title: "X 样式首页播放界面（M6）",
+            subtitle: "零全局 Hook 增强推荐首页沉浸感：柔和顶部/底部渐变遮罩、可选右侧玻璃操作栏胶囊与透明底部托板；直播间/搜索/评论区自动退出，不拦截点赞评论手势。"
+        )
+        let (eRow, eSw) = makeSwitchRow("启用 X 样式首页皮肤") { [weak self] v in self?.mutateConfig { $0.xHomeFeedEnabled = v } }
+        xSkinEnabledSwitch = eSw
+        body.addArrangedSubview(eRow)
+
+        let layoutSeg = UISegmentedControl(items: ["全屏延伸 + 渐变（推荐）", "安全视口卡片"])
+        layoutSeg.addAction(UIAction { [weak self, weak layoutSeg] _ in
+            guard let self, let layoutSeg, !self.isSyncingUI else { return }
+            self.mutateConfig {
+                $0.homePortraitLayoutMode = (layoutSeg.selectedSegmentIndex == 0)
+                    ? .fullscreenWithBottomGradient
+                    : .safeViewportCard
+            }
+        }, for: .valueChanged)
+        xHomeLayoutSeg = layoutSeg
+        body.addArrangedSubview(makeLabeledControl("竖屏视频布局模式", control: layoutSeg))
+
+        let railSeg = UISegmentedControl(items: ["原生", "极简玻璃胶囊", "暗化托底"])
+        railSeg.addAction(UIAction { [weak self, weak railSeg] _ in
+            guard let self, let railSeg, !self.isSyncingUI else { return }
+            let styles: [XActionRailStyle] = [.native, .minimalGlassRail, .compactDarkScrim]
+            self.mutateConfig { $0.xTimelineSkin.actionRailStyle = styles[railSeg.selectedSegmentIndex] }
+        }, for: .valueChanged)
+        xRailStyleSeg = railSeg
+        body.addArrangedSubview(makeLabeledControl("右侧互动操作栏样式", control: railSeg))
+
+        let (rbRow, rbSw) = makeSwitchRow("操作栏胶囊显示高光描边") { [weak self] v in self?.mutateConfig { $0.xTimelineSkin.showHairlineRailBorder = v } }
+        xRailBorderSwitch = rbSw
+        body.addArrangedSubview(rbRow)
+
+        let (bRow, bSw) = makeSwitchRow("启用底部渐变可读性遮罩") { [weak self] v in self?.mutateConfig { $0.xTimelineSkin.bottomScrimEnabled = v } }
+        xBottomScrimSwitch = bSw
+        body.addArrangedSubview(bRow)
+
+        let (bhRow, bhSlider, bhLabel) = makeSliderRow(
+            title: "底部遮罩高度",
+            min: Float(XTimelineSkinSettings.minBottomScrimHeight),
+            max: Float(XTimelineSkinSettings.maxBottomScrimHeight)
+        ) { [weak self] val, commit in
+            guard let self else { return }
+            let rounded = val.rounded()
+            self.xBottomHeightLabel?.text = String(format: "%.0f pt", rounded)
+            if commit { self.mutateConfig { $0.xTimelineSkin.bottomScrimHeight = Double(rounded) } }
+        }
+        xBottomHeightSlider = bhSlider
+        xBottomHeightLabel = bhLabel
+        body.addArrangedSubview(bhRow)
+
+        let (boRow, boSlider, boLabel) = makeSliderRow(
+            title: "底部遮罩浓度",
+            min: Float(XTimelineSkinSettings.minScrimOpacity),
+            max: Float(XTimelineSkinSettings.maxBottomScrimOpacity)
+        ) { [weak self] val, commit in
+            guard let self else { return }
+            self.xBottomOpacityLabel?.text = String(format: "%.0f%%", val * 100)
+            if commit { self.mutateConfig { $0.xTimelineSkin.bottomScrimOpacity = Double(val) } }
+        }
+        xBottomOpacitySlider = boSlider
+        xBottomOpacityLabel = boLabel
+        body.addArrangedSubview(boRow)
+
+        let (tRow, tSw) = makeSwitchRow("启用顶部渐变可读性遮罩") { [weak self] v in self?.mutateConfig { $0.xTimelineSkin.topScrimEnabled = v } }
+        xTopScrimSwitch = tSw
+        body.addArrangedSubview(tRow)
+
+        let (toRow, toSlider, toLabel) = makeSliderRow(
+            title: "顶部遮罩浓度",
+            min: Float(XTimelineSkinSettings.minScrimOpacity),
+            max: Float(XTimelineSkinSettings.maxTopScrimOpacity)
+        ) { [weak self] val, commit in
+            guard let self else { return }
+            self.xTopOpacityLabel?.text = String(format: "%.0f%%", val * 100)
+            if commit { self.mutateConfig { $0.xTimelineSkin.topScrimOpacity = Double(val) } }
+        }
+        xTopOpacitySlider = toSlider
+        xTopOpacityLabel = toLabel
+        body.addArrangedSubview(toRow)
+
+        let (cRow, cSw) = makeSwitchRow("清理底部不透明黑条背景") { [weak self] v in self?.mutateConfig { $0.xTimelineSkin.clearOpaqueBottomSlabs = v } }
+        xClearBottomSlabSwitch = cSw
+        body.addArrangedSubview(cRow)
+
+        contentStack.addArrangedSubview(card)
+    }
+
     private func buildDiagnosticsSection() {
         let (card, body) = makeCard(
             title: "宿主诊断与恢复默认",
@@ -1424,6 +1531,24 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         profileBorderSwitch?.isOn = cfg.profileCanvas.showHairlineBorder
         profileHeaderChromeSwitch?.isOn = cfg.profileCanvas.transparentizeHeader
         profileTabStripSwitch?.isOn = cfg.profileCanvas.transparentizeTabStrip
+
+        xSkinEnabledSwitch?.isOn = cfg.xHomeFeedEnabled
+        xHomeLayoutSeg?.selectedSegmentIndex = (cfg.homePortraitLayoutMode == .fullscreenWithBottomGradient) ? 0 : 1
+        switch cfg.xTimelineSkin.actionRailStyle {
+        case .native: xRailStyleSeg?.selectedSegmentIndex = 0
+        case .minimalGlassRail: xRailStyleSeg?.selectedSegmentIndex = 1
+        case .compactDarkScrim: xRailStyleSeg?.selectedSegmentIndex = 2
+        }
+        xRailBorderSwitch?.isOn = cfg.xTimelineSkin.showHairlineRailBorder
+        xBottomScrimSwitch?.isOn = cfg.xTimelineSkin.bottomScrimEnabled
+        xBottomHeightSlider?.value = Float(cfg.xTimelineSkin.bottomScrimHeight)
+        xBottomHeightLabel?.text = String(format: "%.0f pt", cfg.xTimelineSkin.bottomScrimHeight)
+        xBottomOpacitySlider?.value = Float(cfg.xTimelineSkin.bottomScrimOpacity)
+        xBottomOpacityLabel?.text = String(format: "%.0f%%", cfg.xTimelineSkin.bottomScrimOpacity * 100)
+        xTopScrimSwitch?.isOn = cfg.xTimelineSkin.topScrimEnabled
+        xTopOpacitySlider?.value = Float(cfg.xTimelineSkin.topScrimOpacity)
+        xTopOpacityLabel?.text = String(format: "%.0f%%", cfg.xTimelineSkin.topScrimOpacity * 100)
+        xClearBottomSlabSwitch?.isOn = cfg.xTimelineSkin.clearOpaqueBottomSlabs
 
         if LKGlobalGlassThemeController.shared.transparencyPercent != cfg.glassMaterial.transparencyPercent {
             LKGlobalGlassThemeController.shared.setTransparency(cfg.glassMaterial.transparency)

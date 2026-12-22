@@ -48,6 +48,7 @@ public final class LKHostLifecycleObserver {
     public var onScrollDirectionChanged: ((Bool) -> Void)?
     public var messagesCanvasSummaryProvider: (() -> String)?
     public var profileCanvasSummaryProvider: (() -> String)?
+    public var xTimelineSkinSummaryProvider: (() -> String)?
     public var chatRoomCanvasSummaryProvider: (() -> String)?
     public var dmBridgeSummaryProvider: (() -> String)?
 
@@ -239,6 +240,7 @@ public final class LKHostLifecycleObserver {
             feedPresentationSummary: LKHostFeedPresentationController.shared.diagnosticSummary,
             messagesCanvasSummary: messagesCanvasSummaryProvider?() ?? "",
             profileCanvasSummary: profileCanvasSummaryProvider?() ?? "",
+            xTimelineSkinSummary: xTimelineSkinSummaryProvider?() ?? "",
             chatRoomCanvasSummary: chatRoomCanvasSummaryProvider?() ?? "",
             dmBridgeSummary: dmBridgeSummaryProvider?() ?? ""
         )

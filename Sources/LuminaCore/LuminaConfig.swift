@@ -328,6 +328,71 @@ public struct ProfileCanvasSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// Right-side action rail visual style for M6 `XTimelineSkin`.
+public enum XActionRailStyle: String, Codable, Equatable, CaseIterable, Sendable {
+    case native
+    case minimalGlassRail
+    case compactDarkScrim
+}
+
+/// M6 Home Feed X-style playback skin (`XTimelineSkin`) settings.
+/// Strictly zero-audio and fully reversible at runtime without restart.
+public struct XTimelineSkinSettings: Codable, Equatable, Sendable {
+    public static let minBottomScrimHeight: Double = 120.0
+    public static let maxBottomScrimHeight: Double = 280.0
+    public static let defaultBottomScrimHeight: Double = 196.0
+
+    public static let minScrimOpacity: Double = 0.0
+    public static let maxBottomScrimOpacity: Double = 0.65
+    public static let defaultBottomScrimOpacity: Double = 0.36
+    public static let maxTopScrimOpacity: Double = 0.50
+    public static let defaultTopScrimOpacity: Double = 0.22
+
+    public var bottomScrimEnabled: Bool
+    public var bottomScrimHeight: Double
+    public var bottomScrimOpacity: Double
+    public var topScrimEnabled: Bool
+    public var topScrimOpacity: Double
+    public var actionRailStyle: XActionRailStyle
+    public var clearOpaqueBottomSlabs: Bool
+    public var showHairlineRailBorder: Bool
+
+    public static let `default` = XTimelineSkinSettings()
+
+    public init(
+        bottomScrimEnabled: Bool = true,
+        bottomScrimHeight: Double = XTimelineSkinSettings.defaultBottomScrimHeight,
+        bottomScrimOpacity: Double = XTimelineSkinSettings.defaultBottomScrimOpacity,
+        topScrimEnabled: Bool = true,
+        topScrimOpacity: Double = XTimelineSkinSettings.defaultTopScrimOpacity,
+        actionRailStyle: XActionRailStyle = .minimalGlassRail,
+        clearOpaqueBottomSlabs: Bool = true,
+        showHairlineRailBorder: Bool = true
+    ) {
+        self.bottomScrimEnabled = bottomScrimEnabled
+        self.bottomScrimHeight = bottomScrimHeight
+        self.bottomScrimOpacity = bottomScrimOpacity
+        self.topScrimEnabled = topScrimEnabled
+        self.topScrimOpacity = topScrimOpacity
+        self.actionRailStyle = actionRailStyle
+        self.clearOpaqueBottomSlabs = clearOpaqueBottomSlabs
+        self.showHairlineRailBorder = showHairlineRailBorder
+    }
+
+    public func clamped() -> XTimelineSkinSettings {
+        XTimelineSkinSettings(
+            bottomScrimEnabled: bottomScrimEnabled,
+            bottomScrimHeight: min(max(bottomScrimHeight, Self.minBottomScrimHeight), Self.maxBottomScrimHeight),
+            bottomScrimOpacity: min(max(bottomScrimOpacity, Self.minScrimOpacity), Self.maxBottomScrimOpacity),
+            topScrimEnabled: topScrimEnabled,
+            topScrimOpacity: min(max(topScrimOpacity, Self.minScrimOpacity), Self.maxTopScrimOpacity),
+            actionRailStyle: actionRailStyle,
+            clearOpaqueBottomSlabs: clearOpaqueBottomSlabs,
+            showHairlineRailBorder: showHairlineRailBorder
+        )
+    }
+}
+
 public struct LuminaConfig: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     /// Global master switch for immediate, zero-restart rollback inside the host app.
@@ -352,6 +417,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
     public var backdrop: BackdropScopeSettings
     public var messagesCanvas: MessagesCanvasSettings
     public var profileCanvas: ProfileCanvasSettings
+    public var xTimelineSkin: XTimelineSkinSettings
     public var dmNotification: DMNotificationSettings
 
     public static let `default` = LuminaConfig()
@@ -377,6 +443,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         case backdrop
         case messagesCanvas
         case profileCanvas
+        case xTimelineSkin
         case dmNotification
     }
 
@@ -401,6 +468,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         backdrop: BackdropScopeSettings = .default,
         messagesCanvas: MessagesCanvasSettings = .default,
         profileCanvas: ProfileCanvasSettings = .default,
+        xTimelineSkin: XTimelineSkinSettings = .default,
         dmNotification: DMNotificationSettings = .default
     ) {
         self.schemaVersion = schemaVersion
@@ -423,6 +491,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.backdrop = backdrop
         self.messagesCanvas = messagesCanvas
         self.profileCanvas = profileCanvas
+        self.xTimelineSkin = xTimelineSkin
         self.dmNotification = dmNotification
     }
 
@@ -448,6 +517,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         self.backdrop = try c.decodeIfPresent(BackdropScopeSettings.self, forKey: .backdrop) ?? .default
         self.messagesCanvas = try c.decodeIfPresent(MessagesCanvasSettings.self, forKey: .messagesCanvas) ?? .default
         self.profileCanvas = try c.decodeIfPresent(ProfileCanvasSettings.self, forKey: .profileCanvas) ?? .default
+        self.xTimelineSkin = try c.decodeIfPresent(XTimelineSkinSettings.self, forKey: .xTimelineSkin) ?? .default
         self.dmNotification = try c.decodeIfPresent(DMNotificationSettings.self, forKey: .dmNotification) ?? .default
     }
 
@@ -457,6 +527,7 @@ public struct LuminaConfig: Codable, Equatable, Sendable {
         copy.backdrop = backdrop.clamped()
         copy.messagesCanvas = messagesCanvas.clamped()
         copy.profileCanvas = profileCanvas.clamped()
+        copy.xTimelineSkin = xTimelineSkin.clamped()
         copy.dmNotification = dmNotification.clamped()
         return copy
     }

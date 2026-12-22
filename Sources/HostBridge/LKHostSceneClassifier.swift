@@ -91,6 +91,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
     public var feedPresentationSummary: String
     public var messagesCanvasSummary: String
     public var profileCanvasSummary: String
+    public var xTimelineSkinSummary: String
     public var chatRoomCanvasSummary: String
     public var dmBridgeSummary: String
 
@@ -109,6 +110,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         feedPresentationSummary: String = "",
         messagesCanvasSummary: String = "",
         profileCanvasSummary: String = "",
+        xTimelineSkinSummary: String = "",
         chatRoomCanvasSummary: String = "",
         dmBridgeSummary: String = ""
     ) {
@@ -126,6 +128,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         self.feedPresentationSummary = feedPresentationSummary
         self.messagesCanvasSummary = messagesCanvasSummary
         self.profileCanvasSummary = profileCanvasSummary
+        self.xTimelineSkinSummary = xTimelineSkinSummary
         self.chatRoomCanvasSummary = chatRoomCanvasSummary
         self.dmBridgeSummary = dmBridgeSummary
     }
@@ -136,6 +139,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         let feedLine = feedPresentationSummary.isEmpty ? "" : "\n全屏背景清理: \(feedPresentationSummary)"
         let messagesLine = messagesCanvasSummary.isEmpty ? "" : "\n消息页画布: \(messagesCanvasSummary)"
         let profileLine = profileCanvasSummary.isEmpty ? "" : "\n主页画布: \(profileCanvasSummary)"
+        let xSkinLine = xTimelineSkinSummary.isEmpty ? "" : "\n首页 X 皮肤: \(xTimelineSkinSummary)"
         let chatLine = chatRoomCanvasSummary.isEmpty ? "" : "\n聊天页画布: \(chatRoomCanvasSummary)"
         let dmLine = dmBridgeSummary.isEmpty ? "" : "\n悬浮私信桥接: \(dmBridgeSummary)"
         return """
@@ -146,7 +150,7 @@ public struct LKHostDiagnosticSnapshot: Equatable, Sendable {
         顶层页面类: \(topViewControllerClass)
         底栏适配: \(tabBarAdapterSummary)
         识别标签: \(tabsDesc)（当前: \(activeTabDesc)）
-        绑定细节: \(tabBindingDetails)\(feedLine)\(messagesLine)\(profileLine)\(chatLine)\(dmLine)
+        绑定细节: \(tabBindingDetails)\(feedLine)\(messagesLine)\(profileLine)\(xSkinLine)\(chatLine)\(dmLine)
         最近操作: \(lastActionDiagnostic)
         动态未读数: 朋友=\(friendsUnreadCount), 消息=\(messagesUnreadCount)
         零音频约束: \(LuminaVersion.zeroAudioEnforced ? "已强制验证" : "异常")

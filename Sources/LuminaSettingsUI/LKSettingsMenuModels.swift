@@ -96,9 +96,8 @@ public enum LKSettingsMenuCatalog {
             sectionTitle: "视觉与美化",
             title: "X 样式播放界面",
             symbolName: "play.rectangle",
-            badgeText: "暂未开放",
-            isAvailable: false,
-            searchKeywords: ["x", "twitter", "播放", "首页", "m6"]
+            isAvailable: true,
+            searchKeywords: ["x", "twitter", "播放", "首页", "渐变", "遮罩", "操作栏", "m6"]
         ),
         LKSettingsMenuItem(
             id: .messagesCanvas,

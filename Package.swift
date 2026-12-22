@@ -39,6 +39,11 @@ var packageTargets: [Target] = [
         path: "Sources/ProfileCanvas"
     ),
     .target(
+        name: "XTimelineSkin",
+        dependencies: ["LuminaCore", "LKGlassKit"],
+        path: "Sources/XTimelineSkin"
+    ),
+    .target(
         name: "LiquidGlassDock",
         dependencies: ["LuminaCore", "LKGlassKit", "HostBridge"],
         path: "Sources/LiquidGlassDock"
@@ -69,6 +74,7 @@ var packageTargets: [Target] = [
             "CustomBackdrop",
             "MessagesCanvas",
             "ProfileCanvas",
+            "XTimelineSkin",
             "LiquidGlassDock",
             "LuminaSettingsUI",
             "FloatingDMNotification",
@@ -86,6 +92,7 @@ var packageTargets: [Target] = [
             "CustomBackdrop",
             "MessagesCanvas",
             "ProfileCanvas",
+            "XTimelineSkin",
             "LiquidGlassDock",
             "LuminaSettingsUI",
             "FloatingDMNotification",
@@ -130,6 +137,10 @@ let package = Package(
         .library(
             name: "ProfileCanvas",
             targets: ["ProfileCanvas"]
+        ),
+        .library(
+            name: "XTimelineSkin",
+            targets: ["XTimelineSkin"]
         ),
         .library(
             name: "LiquidGlassDock",

@@ -7,6 +7,7 @@ import HostBridge
 import CustomBackdrop
 import MessagesCanvas
 import ProfileCanvas
+import XTimelineSkin
 import LiquidGlassDock
 import LuminaSettingsUI
 import ChatRoomCanvas
@@ -81,6 +82,9 @@ public final class LKHostCoordinator {
         }
         lifecycle.profileCanvasSummaryProvider = {
             LKProfileCanvasManager.shared.diagnosticSummary
+        }
+        lifecycle.xTimelineSkinSummaryProvider = {
+            LKXTimelineSkinManager.shared.diagnosticSummary
         }
         lifecycle.chatRoomCanvasSummaryProvider = {
             LKChatRoomCanvasManager.shared.diagnosticSummary
@@ -222,6 +226,7 @@ public final class LKHostCoordinator {
         if !config.masterEnabled {
             LKHostDMBridge.shared.resetAll()
             LKChatRoomCanvasManager.shared.restoreAll()
+            LKXTimelineSkinManager.shared.restoreAll()
             LKProfileCanvasManager.shared.restoreAll()
             LKMessagesCanvasManager.shared.restoreAll()
             LKHostFeedPresentationController.shared.setEnabled(false, window: window)
@@ -294,6 +299,14 @@ public final class LKHostCoordinator {
             appearance: resolvedAppearance,
             middlePolarity: backdropDecision.zonePolarity.middleContent,
             hasWallpaper: backdropDecision.shouldDisplayBackdrop
+        )
+
+        LKXTimelineSkinManager.shared.sync(
+            config: config,
+            scope: scope,
+            targetViewController: leafVC,
+            window: window,
+            appearance: resolvedAppearance
         )
 
         LKChatRoomCanvasManager.shared.sync(
