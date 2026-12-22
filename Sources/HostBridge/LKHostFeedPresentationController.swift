@@ -441,7 +441,9 @@ private let lkFeedSetClipsC: LKBoolSetterIMP = { objPtr, sel, clips in
         return
     }
     state.originalClips = clips
-    let hasActiveOwner = state.owners.allObjects.contains { $0.window != nil }
+    let hasActiveOwner = MainActor.assumeIsolated {
+        state.owners.allObjects.contains { $0.window != nil }
+    }
     LKFeedHookTable.shared.withBypass {
         orig?(objPtr, sel, hasActiveOwner ? false : clips)
     }
@@ -459,7 +461,9 @@ private let lkFeedSetMasksToBoundsC: LKBoolSetterIMP = { objPtr, sel, masks in
         return
     }
     state.originalClips = masks
-    let hasActiveOwner = state.owners.allObjects.contains { $0.window != nil }
+    let hasActiveOwner = MainActor.assumeIsolated {
+        state.owners.allObjects.contains { $0.window != nil }
+    }
     orig?(objPtr, sel, hasActiveOwner ? false : masks)
 }
 
@@ -960,7 +964,7 @@ public final class LKHostFeedPresentationController {
     }
 
     private func installObjSetter(on cls: AnyClass, sel: Selector, imp: LKObjSetterIMP) {
-        guard !LKFeedHookTable.shared.hasInstalled(cls, sel: sel),
+        guard !LKFeedHookTable.shared.hasInstalled(cls: cls, sel: sel),
               let m = class_getInstanceMethod(cls, sel),
               method_getNumberOfArguments(m) == 3,
               let enc = method_getTypeEncoding(m),
@@ -990,7 +994,7 @@ public final class LKHostFeedPresentationController {
     }
 
     private func returnTypeIsVoid(_ method: Method) -> Bool {
-        guard let raw = method_copyReturnType(method) else { return false }
+        let raw = method_copyReturnType(method)
         defer { free(raw) }
         var p = raw
         while p.pointee != 0 {
@@ -1764,8 +1768,8 @@ public final class LKHostFeedPresentationController {
         let cls: AnyClass = object_getClass(obj) ?? type(of: obj)
         let sel = NSSelectorFromString(key)
         if let m = class_getInstanceMethod(cls, sel),
-           method_getNumberOfArguments(m) == 2,
-           let ret = method_copyReturnType(m) {
+           method_getNumberOfArguments(m) == 2 {
+            let ret = method_copyReturnType(m)
             let isObj = (ret.pointee == CChar(bitPattern: UInt8(ascii: "@")))
             free(ret)
             if isObj {
@@ -1792,8 +1796,8 @@ public final class LKHostFeedPresentationController {
         let cls: AnyClass = object_getClass(obj) ?? type(of: obj)
         let sel = NSSelectorFromString(key)
         if let m = class_getInstanceMethod(cls, sel),
-           method_getNumberOfArguments(m) == 2,
-           let ret = method_copyReturnType(m) {
+           method_getNumberOfArguments(m) == 2 {
+            let ret = method_copyReturnType(m)
             let ch = Character(UnicodeScalar(UInt8(bitPattern: ret.pointee)))
             free(ret)
             if ch == "B" || ch == "c" {
@@ -1809,8 +1813,8 @@ public final class LKHostFeedPresentationController {
         let cls: AnyClass = object_getClass(obj) ?? type(of: obj)
         let sel = NSSelectorFromString(key)
         if let m = class_getInstanceMethod(cls, sel),
-           method_getNumberOfArguments(m) == 2,
-           let ret = method_copyReturnType(m) {
+           method_getNumberOfArguments(m) == 2 {
+            let ret = method_copyReturnType(m)
             let ch = Character(UnicodeScalar(UInt8(bitPattern: ret.pointee)))
             free(ret)
             if "qQiIsSlL".contains(ch) {
