@@ -201,6 +201,7 @@ private final class LKSettingsEntryHeaderView: UIView {
         cardControl.translatesAutoresizingMaskIntoConstraints = false
         cardControl.layer.cornerRadius = 14
         cardControl.layer.cornerCurve = .continuous
+        cardControl.layer.masksToBounds = true
         cardControl.clipsToBounds = true
         cardControl.accessibilityLabel = "LuminaKit 设置"
         cardControl.accessibilityTraits = .button

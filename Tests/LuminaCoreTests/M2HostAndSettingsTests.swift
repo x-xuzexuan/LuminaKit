@@ -647,5 +647,11 @@ final class M2HostAndSettingsTests: XCTestCase {
         XCTAssertEqual(wallpaperHits.map(\.id), [.backdropAndAppearance])
 
         XCTAssertTrue(LKSettingsMenuCatalog.filteredSections(query: "不存在的条目xyz").isEmpty)
+
+        // Publish/Plus (`+`) buttons must never be bound as navigation tab slots.
+        XCTAssertTrue(LKTabButtonClassFilter.isPublishOrPlusButton(className: "AWENormalModeTabBarPlusButton"))
+        XCTAssertTrue(LKTabButtonClassFilter.isPublishOrPlusButton(className: "AWENormalModeTabBarGeneralPlusButton"))
+        XCTAssertTrue(LKTabButtonClassFilter.isPublishOrPlusButton(className: "CustomShootCameraButton"))
+        XCTAssertFalse(LKTabButtonClassFilter.isPublishOrPlusButton(className: "AWENormalModeTabBarGeneralButton"))
     }
 }

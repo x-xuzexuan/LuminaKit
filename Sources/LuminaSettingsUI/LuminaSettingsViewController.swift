@@ -202,6 +202,7 @@ public final class LuminaSettingsViewController: UIViewController, UISheetPresen
 
         avatarImageView.translatesAutoresizingMaskIntoConstraints = false
         avatarImageView.layer.cornerRadius = 44
+        avatarImageView.layer.masksToBounds = true
         avatarImageView.clipsToBounds = true
         avatarImageView.contentMode = .scaleAspectFill
         avatarImageView.backgroundColor = .tertiarySystemFill
@@ -346,12 +347,17 @@ public final class LuminaSettingsViewController: UIViewController, UISheetPresen
 
     private func applyTheme() {
         let isDark = traitCollection.userInterfaceStyle == .dark
-        let bg = isDark ? UIColor.systemGroupedBackground : UIColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1.0)
-        let cardBg = isDark ? UIColor.secondarySystemGroupedBackground : UIColor.white
+        let bg = isDark ? UIColor.black : UIColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1.0)
+        let cardBg = isDark ? UIColor(white: 0.11, alpha: 1.0) : UIColor.white
         view.backgroundColor = bg
         backButton.backgroundColor = cardBg
         backButton.tintColor = .label
         searchContainer.backgroundColor = cardBg
+        searchField.textColor = .label
+        searchField.attributedPlaceholder = NSAttributedString(
+            string: "搜索",
+            attributes: [.foregroundColor: UIColor.secondaryLabel]
+        )
         nameLabel.textColor = .label
         idLabel.textColor = .secondaryLabel
         bioLabel.textColor = .secondaryLabel
@@ -619,6 +625,7 @@ private final class LKSettingsMenuRowButton: UIControl {
         iconBox.backgroundColor = .tertiarySystemFill
         iconBox.layer.cornerRadius = 9
         iconBox.layer.cornerCurve = .continuous
+        iconBox.layer.masksToBounds = true
         iconBox.isUserInteractionEnabled = false
         addSubview(iconBox)
 
@@ -672,6 +679,7 @@ private final class LKSettingsMenuRowButton: UIControl {
                 badgeContainer.backgroundColor = .tertiarySystemFill
                 badgeContainer.layer.cornerRadius = 11
                 badgeContainer.layer.cornerCurve = .continuous
+                badgeContainer.layer.masksToBounds = true
                 badgeContainer.isUserInteractionEnabled = false
                 addSubview(badgeContainer)
 

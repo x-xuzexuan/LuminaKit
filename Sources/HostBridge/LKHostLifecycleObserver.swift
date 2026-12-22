@@ -99,11 +99,10 @@ public final class LKHostLifecycleObserver {
         return true
     }
 
-    /// 0.25s guard tick: re-enforces the host-bar shield through any path the setter hooks cannot see and
-    /// triggers a fresh scan when the bound bar was replaced/detached (host recreates bars per page).
+    /// 0.5s lightweight guard tick: only inspects if the bound bar was replaced or detached.
     private func startShieldGuard() {
         guard shieldTimer == nil else { return }
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.shieldTick()
             }
@@ -176,7 +175,11 @@ public final class LKHostLifecycleObserver {
         }
     }
 
+    private var lastInspectionTime: TimeInterval = 0
+    private weak var lastInspectedVC: UIViewController?
+
     public func performInspection() {
+        let now = CACurrentMediaTime()
         let window = activeKeyWindow()
         let rawTopVC = window?.rootViewController.flatMap { topVisibleViewController(from: $0) }
         if let rawTopVC {
@@ -185,6 +188,12 @@ public final class LKHostLifecycleObserver {
                 return
             }
         }
+        // Avoid redundant inspections when the same VC fires repeated lifecycle callbacks.
+        if rawTopVC === lastInspectedVC && (now - lastInspectionTime) < 0.12 && tabBarAdapter.snapshot.mode.isBound {
+            return
+        }
+        lastInspectionTime = now
+        lastInspectedVC = rawTopVC
         let tabSnapshot = tabBarAdapter.refresh(in: window)
         let leafVC = rawTopVC
         activeViewController = leafVC

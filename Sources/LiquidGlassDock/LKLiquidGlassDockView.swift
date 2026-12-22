@@ -127,32 +127,9 @@ public final class LKLiquidGlassDockView: UIView {
                     || hitClass.contains("TransitionView")
                     || hitClass.contains("WrapperView")
                 if !isWrapper && hit.isDescendant(of: nativeVC.tabBar) {
-                    let pInTabBar = convert(point, to: nativeVC.tabBar)
-                    if let zone = LKNativeDockSlotGeometry.classify(pointX: pInTabBar.x, barWidth: nativeVC.tabBar.bounds.width) {
-                        switch zone {
-                        case .search:
-                            return hit
-                        case .tab(let idx):
-                            if let kind = LKHostTabKind(rawValue: idx),
-                               shouldUseAlignedTouchFallback?(kind) == true,
-                               let window,
-                               let alignedHostView = resolveAlignedTabTouchTarget?(kind, convert(point, to: window), window, event) {
-                                let ts = event?.timestamp ?? CACurrentMediaTime()
-                                if abs(ts - lastRedirectEventTimestamp) > 0.06 {
-                                    lastRedirectEventTimestamp = ts
-                                    DispatchQueue.main.async { [weak self] in
-                                        guard let self else { return }
-                                        self.setSelectedTab(kind, animated: true)
-                                        self.onDirectTabTouchForwarded?(kind)
-                                    }
-                                }
-                                return alignedHostView
-                            }
-                            return hit
-                        }
-                    }
-                    // Allow native droplet drag/hit inside real UITabBar button subviews even if slightly
-                    // outside nominal capsule estimates, while rejecting empty full-width bar containers.
+                    // Always let Apple's native iOS 26/27 `UITabBar` + `UISearchTab` handle touch,
+                    // droplet lift, drag scrubbing, and spring settle cleanly; selection delegates
+                    // straight into `AWENormalModeTabBarController` / `AWERouter` with zero shift!
                     return hit.bounds.width < nativeVC.tabBar.bounds.width * 0.9 ? hit : nil
                 }
             }

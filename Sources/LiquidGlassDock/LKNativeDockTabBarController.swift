@@ -102,7 +102,7 @@ public final class LKNativeDockTabBarController: UITabBarController, UITabBarCon
         let trailingSearch = UISearchTab { _ in
             LKNativeDockPlaceholderViewController()
         }
-        trailingSearch.automaticallyActivatesSearch = true
+        trailingSearch.automaticallyActivatesSearch = false
         searchTab = trailingSearch
         builtTabs.append(trailingSearch)
 
