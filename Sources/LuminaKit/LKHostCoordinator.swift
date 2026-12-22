@@ -280,30 +280,59 @@ public final class LKHostCoordinator {
             return
         }
 
+        let isExcludedScreen: Bool = {
+            var cursor = leafVC
+            var hops = 0
+            while let current = cursor, hops < 10 {
+                if LKHostSceneClassifier.isExcludedClass(NSStringFromClass(type(of: current))) {
+                    return true
+                }
+                cursor = current.parent
+                hops += 1
+            }
+            return false
+        }()
+
+        let effectiveScope: SceneScope
+        if scope == .other,
+           let tab = tabSnapshot.selectedTab,
+           !isPushedOrModal(leafVC),
+           !isExcludedScreen,
+           !lifecycle.isExcludedOverlayVisible {
+            switch tab {
+            case .home: effectiveScope = .homeFeed
+            case .messages: effectiveScope = .messages
+            case .profile: effectiveScope = .profileSelf
+            case .friends: effectiveScope = .other
+            }
+        } else {
+            effectiveScope = scope
+        }
+
         let resolvedAppearance = resolveAppearance(config: config, window: window)
         let isMessagesCanvasWillRun = LKMessagesCanvasPolicy.shouldActivate(
             masterEnabled: config.masterEnabled,
             messagesCanvasEnabled: config.messagesCanvasEnabled,
-            scope: scope
+            scope: effectiveScope
         )
         let opaqueBottomLum = detectOpaqueBottomSurfaceLuminance(
-            scope: scope,
+            scope: effectiveScope,
             leafVC: leafVC,
             in: window,
             isMessagesTransparentized: isMessagesCanvasWillRun
         )
         let backdropDecision = backdropManager.sync(
             config: config,
-            scope: scope,
+            scope: effectiveScope,
             targetViewController: leafVC,
             appearance: resolvedAppearance,
-            isDynamicVideoPlaying: (scope == .homeFeed),
+            isDynamicVideoPlaying: (effectiveScope == .homeFeed),
             opaqueBottomSurfaceLuminance: opaqueBottomLum
         )
 
         LKMessagesCanvasManager.shared.sync(
             config: config,
-            scope: scope,
+            scope: effectiveScope,
             targetViewController: leafVC,
             window: window,
             appearance: resolvedAppearance,
@@ -313,7 +342,7 @@ public final class LKHostCoordinator {
 
         LKProfileCanvasManager.shared.sync(
             config: config,
-            scope: scope,
+            scope: effectiveScope,
             targetViewController: leafVC,
             window: window,
             appearance: resolvedAppearance,
@@ -323,7 +352,7 @@ public final class LKHostCoordinator {
 
         LKXTimelineSkinManager.shared.sync(
             config: config,
-            scope: scope,
+            scope: effectiveScope,
             targetViewController: leafVC,
             window: window,
             appearance: resolvedAppearance
@@ -331,7 +360,7 @@ public final class LKHostCoordinator {
 
         LKChatRoomCanvasManager.shared.sync(
             config: config,
-            scope: scope,
+            scope: effectiveScope,
             targetViewController: leafVC,
             window: window,
             hasWallpaper: backdropDecision.shouldDisplayBackdrop
@@ -339,7 +368,7 @@ public final class LKHostCoordinator {
 
         LKHostDMBridge.shared.sync(
             config: config,
-            scope: scope,
+            scope: effectiveScope,
             topViewController: leafVC,
             window: window,
             appearance: resolvedAppearance,
@@ -360,18 +389,6 @@ public final class LKHostCoordinator {
 
         ensureDockMounted(in: window, modalVC: activeModalVC)
 
-        let isExcludedScreen: Bool = {
-            var cursor = leafVC
-            var hops = 0
-            while let current = cursor, hops < 10 {
-                if LKHostSceneClassifier.isExcludedClass(NSStringFromClass(type(of: current))) {
-                    return true
-                }
-                cursor = current.parent
-                hops += 1
-            }
-            return false
-        }()
         let shouldSuppressHostBar = LKHostBarSuppressionPolicy.shouldSuppressHostTabBar(
             masterEnabled: config.masterEnabled,
             glassDockEnabled: config.glassDockEnabled,

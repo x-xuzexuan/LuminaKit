@@ -3,44 +3,35 @@ import UIKit
 import LuminaCore
 import LKGlassKit
 
-/// Dedicated non-intercepting backdrop view (`LK`-prefixed so host scanners always ignore it)
-/// mounted inside a message row behind `cell.contentView` to render grouped Liquid Glass cards.
+/// Dedicated non-intercepting Liquid Glass card backdrop (`LK`-prefixed so host scanners ignore it)
+/// mounted inside a message row behind `cell.contentView` using genuine iOS 26/27 `UIGlassEffect` (`LKGlassSurface`).
 @MainActor
 private final class LKMessagesCardBackdropView: UIView {
-    private let blurView = UIVisualEffectView(effect: nil)
-    private let tintView = UIView()
+    private let glassSurface = LKGlassSurface(shape: .rounded(22), style: .clear)
     private let hairlineSeparator = UIView()
     private var leadingConstraint: NSLayoutConstraint?
     private var trailingConstraint: NSLayoutConstraint?
-    private var appliedIsDark: Bool?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
+        backgroundColor = .clear
         layer.cornerCurve = .continuous
         clipsToBounds = true
 
-        blurView.translatesAutoresizingMaskIntoConstraints = false
-        blurView.isUserInteractionEnabled = false
-        addSubview(blurView)
-
-        tintView.translatesAutoresizingMaskIntoConstraints = false
-        tintView.isUserInteractionEnabled = false
-        addSubview(tintView)
+        glassSurface.isUserInteractionEnabled = false
+        glassSurface.translatesAutoresizingMaskIntoConstraints = false
+        glassSurface.followsGlobalGlassMaterial = true
+        addSubview(glassSurface)
 
         hairlineSeparator.isUserInteractionEnabled = false
         hairlineSeparator.translatesAutoresizingMaskIntoConstraints = false
         addSubview(hairlineSeparator)
         NSLayoutConstraint.activate([
-            blurView.topAnchor.constraint(equalTo: topAnchor),
-            blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            tintView.topAnchor.constraint(equalTo: topAnchor),
-            tintView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            tintView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            tintView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glassSurface.topAnchor.constraint(equalTo: topAnchor),
+            glassSurface.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glassSurface.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glassSurface.bottomAnchor.constraint(equalTo: bottomAnchor),
 
             hairlineSeparator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 72),
             hairlineSeparator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
@@ -81,16 +72,14 @@ private final class LKMessagesCardBackdropView: UIView {
     }
 
     func apply(style: LKMessagesSurfaceStyle, cornerPosition: LKMessagesCardCornerPosition, showSeparator: Bool) {
-        if appliedIsDark != style.useDarkInkSurface || blurView.effect == nil {
-            appliedIsDark = style.useDarkInkSurface
-            let blurStyle: UIBlurEffect.Style = style.useDarkInkSurface
-                ? .systemUltraThinMaterialDark
-                : .systemUltraThinMaterialLight
-            blurView.effect = UIBlurEffect(style: blurStyle)
-        }
         backgroundColor = .clear
-        tintView.backgroundColor = UIColor(white: style.fillWhite, alpha: style.fillAlpha)
         layer.cornerRadius = CGFloat(style.cornerRadius)
+        glassSurface.updateShapeOnly(.rounded(CGFloat(style.cornerRadius)))
+        // Apply a soft adaptive tint on top of persistent `.clear` UIGlassEffect substrate (zero teardown flash).
+        glassSurface.configure(
+            tintColor: UIColor(white: style.fillWhite, alpha: style.fillAlpha * 0.65),
+            updateTint: true
+        )
         switch cornerPosition {
         case .single:
             layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
@@ -173,8 +162,22 @@ public final class LKMessagesCanvasManager {
     private var lastIsDark = true
     private var lastMiddlePolarity: TextPolarity = .lightInkOnDarkGlass
 
+    private struct SavedNavBarState {
+        let isTranslucent: Bool
+        let standardAppearance: UINavigationBarAppearance
+        let scrollEdgeAppearance: UINavigationBarAppearance?
+        let compactAppearance: UINavigationBarAppearance?
+    }
+
+    private final class SavedNavBarBox {
+        let value: SavedNavBarState
+        init(_ value: SavedNavBarState) { self.value = value }
+    }
+
     private let savedViewStates = NSMapTable<UIView, SavedViewBox>.weakToStrongObjects()
     private let savedTableStates = NSMapTable<UITableView, SavedTableBox>.weakToStrongObjects()
+    private let savedNavBarStates = NSMapTable<UINavigationBar, SavedNavBarBox>.weakToStrongObjects()
+    private let trackedNavBars = NSHashTable<UINavigationBar>.weakObjects()
     private let savedLabelColors = NSMapTable<UILabel, SavedLabelBox>.weakToStrongObjects()
     private let recoloredLabels = NSHashTable<UILabel>.weakObjects()
     private let clearedViews = NSHashTable<UIView>.weakObjects()
@@ -183,6 +186,7 @@ public final class LKMessagesCanvasManager {
     private let clearedChrome = NSHashTable<UIView>.weakObjects()
     private let cardBackdrops = NSMapTable<UIView, LKMessagesCardBackdropView>.weakToStrongObjects()
     private let allCardBackdrops = NSHashTable<LKMessagesCardBackdropView>.weakObjects()
+    private var topOpaqueProbe: String = "none"
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -201,7 +205,7 @@ public final class LKMessagesCanvasManager {
 
     public var diagnosticSummary: String {
         let vcName = activeVC.map { String(describing: type(of: $0)) } ?? "none"
-        return "messages-canvas=\(isActive ? "ON" : "OFF")(vc=\(vcName),lists=\(trackedLists.allObjects.count),cells=\(styledCells.allObjects.count),cleared=\(clearedViews.allObjects.count),cards=\(allCardBackdrops.allObjects.count),hdr=\(clearedChrome.allObjects.count))"
+        return "messages-canvas=\(isActive ? "ON" : "OFF")(vc=\(vcName),lists=\(trackedLists.allObjects.count),cells=\(styledCells.allObjects.count),cleared=\(clearedViews.allObjects.count),cards=\(allCardBackdrops.allObjects.count),hdr=\(clearedChrome.allObjects.count),blk=\(topOpaqueProbe))"
     }
 
     /// Synchronizes MessagesCanvas against current host state, scope, appearance, and wallpaper.
@@ -226,7 +230,7 @@ public final class LKMessagesCanvasManager {
             return
         }
 
-        if activeVC !== vc {
+        if let activeVC, activeVC !== vc, activeVC.viewIfLoaded?.window == nil {
             restoreAll()
         }
 
@@ -293,11 +297,23 @@ public final class LKMessagesCanvasManager {
         savedLabelColors.removeAllObjects()
         recoloredLabels.removeAllObjects()
 
+        for bar in trackedNavBars.allObjects {
+            if let saved = savedNavBarStates.object(forKey: bar)?.value {
+                bar.isTranslucent = saved.isTranslucent
+                bar.standardAppearance = saved.standardAppearance
+                bar.scrollEdgeAppearance = saved.scrollEdgeAppearance
+                bar.compactAppearance = saved.compactAppearance
+            }
+        }
+        savedNavBarStates.removeAllObjects()
+        trackedNavBars.removeAllObjects()
+
         savedViewStates.removeAllObjects()
         clearedViews.removeAllObjects()
         trackedLists.removeAllObjects()
         styledCells.removeAllObjects()
         clearedChrome.removeAllObjects()
+        topOpaqueProbe = "none"
 
         activeVC = nil
         activeWindow = nil
@@ -373,9 +389,14 @@ public final class LKMessagesCanvasManager {
 
     private func applyToHierarchy(rootView: UIView, window: UIWindow) {
         clearBackgroundIfNeeded(rootView)
+        if let navBar = activeVC?.navigationController?.navigationBar,
+           lastConfig.messagesCanvas.transparentizeHeader {
+            makeNavBarTransparentIfNeeded(navBar)
+        }
 
         var primaryList: UIScrollView?
         var primaryArea: CGFloat = 0
+        var detectedProbe = "none"
 
         func scan(_ view: UIView, depth: Int) {
             guard depth < 12, !view.isHidden, view.alpha > 0.05 else { return }
@@ -407,6 +428,18 @@ public final class LKMessagesCanvasManager {
             }
 
             let frameInWin = view.convert(view.bounds, to: window)
+            if detectedProbe == "none",
+               frameInWin.minY <= 120,
+               frameInWin.width >= window.bounds.width * 0.80,
+               frameInWin.height >= 44,
+               let bg = view.backgroundColor?.resolvedColor(with: view.traitCollection),
+               bg.cgColor.alpha >= 0.85,
+               bg != .clear {
+                detectedProbe = "\(String(describing: type(of: view))):\(Int(frameInWin.height))"
+            }
+            if let navBar = view as? UINavigationBar, lastConfig.messagesCanvas.transparentizeHeader {
+                makeNavBarTransparentIfNeeded(navBar)
+            }
             if lastConfig.messagesCanvas.transparentizeHeader,
                LKMessagesCellFilter.isClearableTopChrome(
                    frameInWindow: frameInWin,
@@ -439,6 +472,7 @@ public final class LKMessagesCanvasManager {
         }
 
         scan(rootView, depth: 0)
+        topOpaqueProbe = detectedProbe
 
         if let primaryList {
             attachScrollObserverIfNeeded(to: primaryList)
@@ -679,10 +713,21 @@ public final class LKMessagesCanvasManager {
             recoloredLabels.add(label)
         }
         guard let original = savedLabelColors.object(forKey: label)?.value.textColor else { return }
+        // Never overwrite vivid badge/unread/streak labels (red, orange, green, blue) or labels inside colored pills.
+        if let superBg = label.superview?.backgroundColor?.resolvedColor(with: label.traitCollection),
+           superBg.cgColor.alpha >= 0.70 {
+            var sr: CGFloat = 0, sg: CGFloat = 0, sb: CGFloat = 0, sa: CGFloat = 0
+            if superBg.getRed(&sr, green: &sg, blue: &sb, alpha: &sa) {
+                let spread = max(sr, max(sg, sb)) - min(sr, min(sg, sb))
+                if spread >= 0.28 { return }
+            }
+        }
         let resolved = original.resolvedColor(with: label.traitCollection)
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0, w: CGFloat = 0
         let lum: Double
         if resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            let spread = max(r, max(g, b)) - min(r, min(g, b))
+            if spread >= 0.28 { return }
             lum = WCAGContrastChecker.relativeLuminance(r: Double(r), g: Double(g), b: Double(b))
         } else if resolved.getWhite(&w, alpha: &a) {
             lum = WCAGContrastChecker.relativeLuminance(r: Double(w), g: Double(w), b: Double(w))
@@ -690,12 +735,39 @@ public final class LKMessagesCanvasManager {
             return
         }
         if lastStyle.useDarkInkSurface && lum < 0.42 {
-            // Preserve secondary hierarchy: very dark titles -> pure soft white, muted grey subtitles -> 74% white.
             let targetAlpha: CGFloat = lum < 0.12 ? 0.96 : 0.74
             label.textColor = UIColor(white: 1.0, alpha: targetAlpha)
         } else if !lastStyle.useDarkInkSurface && lum > 0.65 {
             label.textColor = UIColor(white: 0.08, alpha: lum > 0.85 ? 0.94 : 0.68)
         }
+    }
+
+    private func makeNavBarTransparentIfNeeded(_ navBar: UINavigationBar) {
+        if savedNavBarStates.object(forKey: navBar) == nil {
+            savedNavBarStates.setObject(
+                SavedNavBarBox(SavedNavBarState(
+                    isTranslucent: navBar.isTranslucent,
+                    standardAppearance: navBar.standardAppearance,
+                    scrollEdgeAppearance: navBar.scrollEdgeAppearance,
+                    compactAppearance: navBar.compactAppearance
+                )),
+                forKey: navBar
+            )
+            trackedNavBars.add(navBar)
+        }
+        let clearAppearance = UINavigationBarAppearance()
+        clearAppearance.configureWithTransparentBackground()
+        clearAppearance.backgroundColor = .clear
+        clearAppearance.shadowColor = .clear
+        if lastStyle.useDarkInkSurface {
+            clearAppearance.titleTextAttributes = [.foregroundColor: UIColor.white]
+        }
+        navBar.isTranslucent = true
+        navBar.standardAppearance = clearAppearance
+        navBar.scrollEdgeAppearance = clearAppearance
+        navBar.compactAppearance = clearAppearance
+        clearBackgroundIfNeeded(navBar)
+        clearTopChromeSublayers(in: navBar, depth: 0)
     }
 
     private func containsScrollView(_ root: UIView, depth: Int) -> Bool {

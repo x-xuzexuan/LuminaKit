@@ -148,12 +148,16 @@ public final class LKBackdropManager {
         guard decision.shouldDisplayBackdrop,
               let image = wallpaperStore.currentImage,
               let hostRootView = targetViewController?.viewIfLoaded else {
-            detachAndRestore()
+            // Do not flash-detach if we just saw a transient nil VC while still on a wallpapered scope.
+            if targetViewController != nil || !config.masterEnabled || !config.backdropMasterEnabled || !wallpaperStore.hasWallpaper || !config.backdrop.isEnabled(for: scope) {
+                detachAndRestore()
+            }
             onDecisionUpdated?(decision)
             return decision
         }
 
         if mountedHostView !== hostRootView {
+            // Avoid 1-frame white flash during container VC handoff inside the same tab.
             detachAndRestore()
             mountedHostView = hostRootView
             hostRootView.insertSubview(backdropView, at: 0)
@@ -166,8 +170,12 @@ public final class LKBackdropManager {
         } else if hostRootView.subviews.first !== backdropView {
             hostRootView.sendSubviewToBack(backdropView)
         }
-        // Always ensure structural scroll/wrapper containers remain transparent across lazy host updates.
+        // Clear opaque wrappers both inside `hostRootView` AND direct nav/tab ancestors up to window.
         makeTopLevelScrollContainersTransparent(in: hostRootView)
+        if let navView = targetViewController?.navigationController?.viewIfLoaded,
+           navView !== hostRootView {
+            clearBackgroundSafely(navView)
+        }
 
         backdropView.setCustomPhotoWallpaper(image, precomputedZones: rawZones)
         backdropView.updateAdjustments(

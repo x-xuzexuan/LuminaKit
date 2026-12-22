@@ -41,8 +41,8 @@ public enum LKMessagesCellFilter {
     public static let minSubcontainerWidthRatio: CGFloat = 0.70
     public static let minSubcontainerHeightRatio: CGFloat = 0.58
 
-    public static let maxTopHeaderHeight: CGFloat = 132
-    public static let maxTopHeaderMinY: CGFloat = 88
+    public static let maxTopHeaderHeight: CGFloat = 168
+    public static let maxTopHeaderMinY: CGFloat = 96
     public static let maxBottomBarHeight: CGFloat = 136
     public static let minChromeWidthRatio: CGFloat = 0.78
 

@@ -4,39 +4,30 @@ import LuminaCore
 import LKGlassKit
 
 /// Dedicated non-intercepting Liquid Glass header backdrop (`LK`-prefixed so host scanners ignore it)
-/// mounted behind the Self Profile info block ONLY in `.selfFull` mode.
+/// mounted behind the Self Profile info block ONLY in `.selfFull` mode using genuine iOS 26/27 `LKGlassSurface`.
 @MainActor
 private final class LKProfileHeaderGlassView: UIView {
-    private let blurView = UIVisualEffectView(effect: nil)
-    private let tintView = UIView()
+    private let glassSurface = LKGlassSurface(shape: .rounded(24), style: .clear)
     private var leadingConstraint: NSLayoutConstraint?
     private var trailingConstraint: NSLayoutConstraint?
-    private var appliedIsDark: Bool?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
+        backgroundColor = .clear
         layer.cornerCurve = .continuous
         clipsToBounds = true
 
-        blurView.translatesAutoresizingMaskIntoConstraints = false
-        blurView.isUserInteractionEnabled = false
-        addSubview(blurView)
-
-        tintView.translatesAutoresizingMaskIntoConstraints = false
-        tintView.isUserInteractionEnabled = false
-        addSubview(tintView)
+        glassSurface.translatesAutoresizingMaskIntoConstraints = false
+        glassSurface.isUserInteractionEnabled = false
+        glassSurface.followsGlobalGlassMaterial = true
+        addSubview(glassSurface)
 
         NSLayoutConstraint.activate([
-            blurView.topAnchor.constraint(equalTo: topAnchor),
-            blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            tintView.topAnchor.constraint(equalTo: topAnchor),
-            tintView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            tintView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            tintView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glassSurface.topAnchor.constraint(equalTo: topAnchor),
+            glassSurface.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glassSurface.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glassSurface.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 
@@ -72,16 +63,13 @@ private final class LKProfileHeaderGlassView: UIView {
     }
 
     func apply(style: LKProfileSurfaceStyle) {
-        if appliedIsDark != style.useDarkInkSurface || blurView.effect == nil {
-            appliedIsDark = style.useDarkInkSurface
-            let blurStyle: UIBlurEffect.Style = style.useDarkInkSurface
-                ? .systemUltraThinMaterialDark
-                : .systemUltraThinMaterialLight
-            blurView.effect = UIBlurEffect(style: blurStyle)
-        }
         backgroundColor = .clear
-        tintView.backgroundColor = UIColor(white: style.fillWhite, alpha: style.fillAlpha)
         layer.cornerRadius = CGFloat(style.cornerRadius)
+        glassSurface.updateShapeOnly(.rounded(CGFloat(style.cornerRadius)))
+        glassSurface.configure(
+            tintColor: UIColor(white: style.fillWhite, alpha: style.fillAlpha * 0.60),
+            updateTint: true
+        )
         layer.borderWidth = CGFloat(style.borderWidth)
         layer.borderColor = UIColor(white: style.borderWhite, alpha: style.borderAlpha).cgColor
     }
@@ -145,6 +133,7 @@ public final class LKProfileCanvasManager {
     private var lastIsDark = true
     private var lastMiddlePolarity: TextPolarity = .lightInkOnDarkGlass
     private var protectedButtonsCount = 0
+    private var topCoverProbe: String = "none"
 
     private let savedViewStates = NSMapTable<UIView, SavedViewBox>.weakToStrongObjects()
     private let savedLabelColors = NSMapTable<UILabel, SavedLabelBox>.weakToStrongObjects()
@@ -171,7 +160,7 @@ public final class LKProfileCanvasManager {
 
     public var diagnosticSummary: String {
         let vcName = activeVC.map { String(describing: type(of: $0)) } ?? "none"
-        return "profile-canvas=\(isActive ? "ON" : "OFF")(mode=\(activeMode.rawValue),vc=\(vcName),cleared=\(clearedViews.allObjects.count),hdr=\(clearedChrome.allObjects.count),cards=\(allHeaderCards.allObjects.count),protectedBtns=\(protectedButtonsCount))"
+        return "profile-canvas=\(isActive ? "ON" : "OFF")(mode=\(activeMode.rawValue),vc=\(vcName),cleared=\(clearedViews.allObjects.count),hdr=\(clearedChrome.allObjects.count),cards=\(allHeaderCards.allObjects.count),protectedBtns=\(protectedButtonsCount),topCover=\(topCoverProbe))"
     }
 
     /// Synchronizes ProfileCanvas against current host state, scope, appearance, and wallpaper.
@@ -197,7 +186,9 @@ public final class LKProfileCanvasManager {
             return
         }
 
-        if activeVC !== vc || activeMode != mode {
+        if let activeVC, activeVC !== vc && activeVC.viewIfLoaded?.window == nil {
+            restoreAll()
+        } else if activeMode != mode && isActive {
             restoreAll()
         }
 
@@ -265,6 +256,7 @@ public final class LKProfileCanvasManager {
         activeWindow = nil
         activeMode = .inactive
         protectedButtonsCount = 0
+        topCoverProbe = "none"
         isActive = false
     }
 
@@ -348,6 +340,7 @@ public final class LKProfileCanvasManager {
         var primaryArea: CGFloat = 0
         var headerCardHost: UIView?
         var protectedCount = 0
+        var detectedCover = "none"
 
         func scan(_ view: UIView, depth: Int) {
             guard depth < 11, !view.isHidden, view.alpha > 0.05 else { return }
@@ -368,17 +361,27 @@ public final class LKProfileCanvasManager {
 
             let frameInWin = view.convert(view.bounds, to: window)
 
-            // In Self Profile over custom wallpaper, gently fade the top cover banner image
-            // so the custom wallpaper covers 100% of the screen edge-to-edge (no alien block masking top).
+            // In Self Profile over custom wallpaper, completely fade the top cover banner
+            // (UIImageView, UIVisualEffectView, OR custom UIView backed by layer.contents such as BDWebImage)
+            // so the custom wallpaper spans 100% edge-to-edge top to bottom without the green cover masking it.
             if mode == .selfFull && hasWallpaper,
-               let imageView = view as? UIImageView,
-               frameInWin.width >= window.bounds.width * 0.88,
-               frameInWin.height >= 120,
-               frameInWin.height <= window.bounds.height * 0.55,
-               frameInWin.minY <= 120 {
-                saveViewStateIfNeeded(imageView)
-                imageView.alpha = 0.12
-                return
+               frameInWin.width >= window.bounds.width * 0.80,
+               frameInWin.height >= 96,
+               frameInWin.height <= window.bounds.height * 0.56,
+               frameInWin.maxY >= 80,
+               frameInWin.minY <= 140 {
+                let isLeaf = view.subviews.isEmpty
+                let isTopBannerImage = (view is UIImageView) && isLeaf
+                let isTopBlur = (view is UIVisualEffectView) && view.subviews.count <= 1
+                let hasLayerImage = (view.layer.contents != nil && isLeaf && !(view is UILabel) && !(view is UIControl))
+                if isTopBannerImage || isTopBlur || hasLayerImage {
+                    saveViewStateIfNeeded(view)
+                    view.alpha = 0.0
+                    if detectedCover == "none" {
+                        detectedCover = "\(String(describing: type(of: view))):\(Int(frameInWin.height))"
+                    }
+                    return
+                }
             }
 
             // Never enter or clear media grid cells (video/photo cover tiles).
@@ -482,6 +485,7 @@ public final class LKProfileCanvasManager {
 
         scan(rootView, depth: 0)
         protectedButtonsCount = protectedCount
+        topCoverProbe = detectedCover
 
         if let host = headerCardHost, mode == .selfFull, lastConfig.profileCanvas.glassHeaderCardEnabled {
             for existing in allHeaderCards.allObjects where existing.superview !== host {
