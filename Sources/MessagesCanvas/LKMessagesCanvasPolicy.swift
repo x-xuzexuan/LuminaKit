@@ -137,7 +137,7 @@ public struct LKMessagesSurfaceStyle: Equatable, Sendable {
         settings: MessagesCanvasSettings,
         globalTransparency: Double,
         isDark: Bool,
-        middlePolarity: InkPolarity,
+        middlePolarity: TextPolarity,
         hasWallpaper: Bool,
         reduceTransparency: Bool = false
     ) -> LKMessagesSurfaceStyle {

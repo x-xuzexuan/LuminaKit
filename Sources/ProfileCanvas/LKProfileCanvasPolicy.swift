@@ -233,7 +233,7 @@ public struct LKProfileSurfaceStyle: Equatable, Sendable {
         mode: LKProfileCanvasMode,
         globalTransparency: Double,
         isDark: Bool,
-        middlePolarity: InkPolarity,
+        middlePolarity: TextPolarity,
         hasWallpaper: Bool,
         reduceTransparency: Bool = false
     ) -> LKProfileSurfaceStyle {

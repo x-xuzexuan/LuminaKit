@@ -130,7 +130,7 @@ public final class LKMessagesCanvasManager {
     )
     private var lastHasWallpaper = false
     private var lastIsDark = true
-    private var lastMiddlePolarity: InkPolarity = .lightInkOnDarkGlass
+    private var lastMiddlePolarity: TextPolarity = .lightInkOnDarkGlass
 
     private let savedViewStates = NSMapTable<UIView, SavedViewBox>.weakToStrongObjects()
     private let savedTableStates = NSMapTable<UITableView, SavedTableBox>.weakToStrongObjects()
@@ -168,7 +168,7 @@ public final class LKMessagesCanvasManager {
         targetViewController: UIViewController?,
         window: UIWindow?,
         appearance: ResolvedInterfaceStyle,
-        middlePolarity: InkPolarity,
+        middlePolarity: TextPolarity,
         hasWallpaper: Bool
     ) {
         let shouldRun = LKMessagesCanvasPolicy.shouldActivate(

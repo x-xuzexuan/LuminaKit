@@ -101,7 +101,7 @@ public final class LKProfileCanvasManager {
     )
     private var lastHasWallpaper = false
     private var lastIsDark = true
-    private var lastMiddlePolarity: InkPolarity = .lightInkOnDarkGlass
+    private var lastMiddlePolarity: TextPolarity = .lightInkOnDarkGlass
     private var protectedButtonsCount = 0
 
     private let savedViewStates = NSMapTable<UIView, SavedViewBox>.weakToStrongObjects()
@@ -137,7 +137,7 @@ public final class LKProfileCanvasManager {
         targetViewController: UIViewController?,
         window: UIWindow?,
         appearance: ResolvedInterfaceStyle,
-        middlePolarity: InkPolarity,
+        middlePolarity: TextPolarity,
         hasWallpaper: Bool
     ) {
         let mode = LKProfileCanvasPolicy.resolveMode(
