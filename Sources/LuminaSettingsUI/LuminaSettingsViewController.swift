@@ -20,6 +20,7 @@ public final class LuminaSettingsViewController: UIViewController, UISheetPresen
     private let explicitProfile: LKHostUserProfile?
 
     public var onRequestClose: (() -> Void)?
+    public var onPreviewDMBanner: (() -> Void)?
     public var onWillAppear: (() -> Void)?
     public var onDidAppear: (() -> Void)?
     public var onWillDisappear: (() -> Void)?
@@ -579,7 +580,8 @@ public final class LuminaSettingsViewController: UIViewController, UISheetPresen
             title: item.title,
             configStore: configStore,
             wallpaperStore: wallpaperStore,
-            diagnosticProvider: diagnosticProvider
+            diagnosticProvider: diagnosticProvider,
+            onPreviewDMBanner: onPreviewDMBanner
         )
         if let nav = navigationController {
             nav.pushViewController(detailVC, animated: true)
@@ -747,6 +749,7 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
     private let configStore: LuminaConfigStore
     private let wallpaperStore: LKWallpaperStore
     private let diagnosticProvider: () -> LKHostDiagnosticSnapshot
+    private let onPreviewDMBanner: (() -> Void)?
 
     private let backdropView = LKBackdropCanvasView()
     private let scrollView = UIScrollView()
@@ -779,6 +782,7 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
     private let wallpaperStatusLabel = UILabel()
 
     private var dmEnabledSwitch: UISwitch?
+    private var chatCanvasSwitch: UISwitch?
     private var dmAutoDismissSlider: UISlider?
     private var dmAutoDismissLabel: UILabel?
     private var dmPreviewSwitch: UISwitch?
@@ -802,13 +806,15 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         title: String,
         configStore: LuminaConfigStore,
         wallpaperStore: LKWallpaperStore,
-        diagnosticProvider: @escaping () -> LKHostDiagnosticSnapshot
+        diagnosticProvider: @escaping () -> LKHostDiagnosticSnapshot,
+        onPreviewDMBanner: (() -> Void)? = nil
     ) {
         self.destination = destination
         self.pageTitle = title
         self.configStore = configStore
         self.wallpaperStore = wallpaperStore
         self.diagnosticProvider = diagnosticProvider
+        self.onPreviewDMBanner = onPreviewDMBanner
         super.init(nibName: nil, bundle: nil)
         hidesBottomBarWhenPushed = true
     }
@@ -1075,9 +1081,13 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
             title: "私信悬浮弹窗（全程静音）",
             subtitle: "仅在前台且处于安全白名单页面时生效；不产生已读回执，不播放任何提示音或音效。"
         )
-        let (eRow, eSw) = makeSwitchRow("启用应用内私信悬浮弹窗（M4 接入宿主事件）") { [weak self] v in self?.mutateConfig { $0.dmNotification.enabled = v } }
+        let (eRow, eSw) = makeSwitchRow("启用应用内私信悬浮弹窗（静音未读脉冲）") { [weak self] v in self?.mutateConfig { $0.dmNotification.enabled = v } }
         dmEnabledSwitch = eSw
         body.addArrangedSubview(eRow)
+
+        let (cRow, cSw) = makeSwitchRow("启用私信聊天室玻璃画布（M4）") { [weak self] v in self?.mutateConfig { $0.chatRoomCanvasEnabled = v } }
+        chatCanvasSwitch = cSw
+        body.addArrangedSubview(cRow)
 
         let (dRow, dSlider, dLabel) = makeSliderRow(
             title: "自动收起时长",
@@ -1104,6 +1114,11 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         }, for: .valueChanged)
         dmMotionSeg = mSeg
         body.addArrangedSubview(makeLabeledControl("动效强度（同时遵守系统减弱动态效果）", control: mSeg))
+
+        let previewBtn = makeActionButton(title: "预览悬浮私信 → 展开/收起动效", symbolName: "sparkles.rectangle.stack", prominent: true) { [weak self] in
+            self?.onPreviewDMBanner?()
+        }
+        body.addArrangedSubview(previewBtn)
 
         contentStack.addArrangedSubview(card)
     }
@@ -1308,6 +1323,7 @@ private final class LKSettingsDetailViewController: UIViewController, PHPickerVi
         }
 
         dmEnabledSwitch?.isOn = cfg.dmNotification.enabled
+        chatCanvasSwitch?.isOn = cfg.chatRoomCanvasEnabled
         dmAutoDismissSlider?.value = Float(cfg.dmNotification.autoDismissSeconds)
         dmAutoDismissLabel?.text = String(format: "%.1f s", cfg.dmNotification.autoDismissSeconds)
         dmPreviewSwitch?.isOn = cfg.dmNotification.showMessagePreview

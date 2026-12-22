@@ -8,6 +8,7 @@ import CustomBackdrop
 import MessagesCanvas
 import LiquidGlassDock
 import LuminaSettingsUI
+import ChatRoomCanvas
 
 /// Top-level M2 host coordinator wiring `HostBridge`, `CustomBackdrop`, `LiquidGlassDock`,
 /// and `LuminaSettingsUI` inside a host app (e.g. Douyin) with instant zero-restart rollback.
@@ -76,6 +77,12 @@ public final class LKHostCoordinator {
         let hooked = lifecycle.installIfAllowed()
         lifecycle.messagesCanvasSummaryProvider = {
             LKMessagesCanvasManager.shared.diagnosticSummary
+        }
+        lifecycle.chatRoomCanvasSummaryProvider = {
+            LKChatRoomCanvasManager.shared.diagnosticSummary
+        }
+        lifecycle.dmBridgeSummaryProvider = {
+            LKHostDMBridge.shared.diagnosticSummary
         }
         LKHostSettingsEntryInjector.shared.onOpenSettings = { [weak self] hostSettingsVC in
             self?.openUnifiedSettings(from: hostSettingsVC)
@@ -209,6 +216,8 @@ public final class LKHostCoordinator {
         // Instant zero-restart rollback when masterEnabled == false:
         // restore host tab bar, feed media frames/masks & all cleared backgrounds, keeping only the compact `功能` pill.
         if !config.masterEnabled {
+            LKHostDMBridge.shared.resetAll()
+            LKChatRoomCanvasManager.shared.restoreAll()
             LKMessagesCanvasManager.shared.restoreAll()
             LKHostFeedPresentationController.shared.setEnabled(false, window: window)
             backdropManager.detachAndRestore()
@@ -270,6 +279,24 @@ public final class LKHostCoordinator {
             appearance: resolvedAppearance,
             middlePolarity: backdropDecision.zonePolarity.middleContent,
             hasWallpaper: backdropDecision.shouldDisplayBackdrop
+        )
+
+        LKChatRoomCanvasManager.shared.sync(
+            config: config,
+            scope: scope,
+            targetViewController: leafVC,
+            window: window,
+            hasWallpaper: backdropDecision.shouldDisplayBackdrop
+        )
+
+        LKHostDMBridge.shared.sync(
+            config: config,
+            scope: scope,
+            topViewController: leafVC,
+            window: window,
+            appearance: resolvedAppearance,
+            backdropLuminance: backdropDecision.effectiveZones.topChrome,
+            messagesUnreadCount: tabSnapshot.messagesUnreadCount
         )
 
         guard let window else {
@@ -567,6 +594,9 @@ public final class LKHostCoordinator {
                     self?.lifecycle.diagnosticSnapshot ?? LKHostDiagnosticSnapshot()
                 }
             )
+            settingsVC.onPreviewDMBanner = { [weak self] in
+                self?.triggerDMBannerPreviewFromSettings()
+            }
             settingsVC.onDidDismiss = { [weak self] in
                 self?.handleSettingsDismissed()
             }
@@ -593,6 +623,9 @@ public final class LKHostCoordinator {
                 self?.lifecycle.diagnosticSnapshot ?? LKHostDiagnosticSnapshot()
             }
         )
+        settingsVC.onPreviewDMBanner = { [weak self] in
+            self?.triggerDMBannerPreviewFromSettings()
+        }
         settingsVC.onRequestClose = { [weak self, weak settingsVC] in
             settingsVC?.dismiss(animated: true) {
                 self?.handleSettingsDismissed()
@@ -633,6 +666,19 @@ public final class LKHostCoordinator {
         presentedSettingsVC = nil
         lifecycle.performInspection()
         reconcileAll()
+    }
+
+    private func triggerDMBannerPreviewFromSettings() {
+        let cfg = configStore.config
+        let window = lifecycle.activeKeyWindow()
+        let appearance = resolveAppearance(config: cfg, window: window)
+        let lum = backdropManager.currentDecision.effectiveZones.topChrome
+        LKHostDMBridge.shared.triggerDiagnosticPreviewBanner(
+            in: window,
+            config: cfg,
+            appearance: appearance,
+            backdropLuminance: lum
+        )
     }
 
     private func topmostPresenter(from root: UIViewController?) -> UIViewController? {

@@ -47,6 +47,8 @@ public final class LKHostLifecycleObserver {
     public var onSceneChanged: ((SceneScope, UIViewController?, UIWindow?, LKHostTabBarSnapshot) -> Void)?
     public var onScrollDirectionChanged: ((Bool) -> Void)?
     public var messagesCanvasSummaryProvider: (() -> String)?
+    public var chatRoomCanvasSummaryProvider: (() -> String)?
+    public var dmBridgeSummaryProvider: (() -> String)?
 
     public private(set) var isInstalled: Bool = false
     public private(set) var activeViewController: UIViewController?
@@ -234,7 +236,9 @@ public final class LKHostLifecycleObserver {
             hostSDKInfo: hostSDKSummary,
             lastActionDiagnostic: tabBarAdapter.lastActionDiagnostic,
             feedPresentationSummary: LKHostFeedPresentationController.shared.diagnosticSummary,
-            messagesCanvasSummary: messagesCanvasSummaryProvider?() ?? ""
+            messagesCanvasSummary: messagesCanvasSummaryProvider?() ?? "",
+            chatRoomCanvasSummary: chatRoomCanvasSummaryProvider?() ?? "",
+            dmBridgeSummary: dmBridgeSummaryProvider?() ?? ""
         )
 
         attachPrimaryScrollObserverIfAppropriate(for: leafVC, scope: scope)
