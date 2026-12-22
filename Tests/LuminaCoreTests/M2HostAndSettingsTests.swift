@@ -641,7 +641,7 @@ final class M2HostAndSettingsTests: XCTestCase {
         XCTAssertTrue(allSections.flatMap(\.items).contains { $0.id == .insStyleZone && $0.badgeText == "暂未开放" })
 
         let glassHits = LKSettingsMenuCatalog.filteredSections(query: "透明").flatMap(\.items)
-        XCTAssertEqual(glassHits.map(\.id), [.liquidGlass])
+        XCTAssertEqual(glassHits.map(\.id), [.liquidGlass, .messagesCanvas])
 
         let wallpaperHits = LKSettingsMenuCatalog.filteredSections(query: "WALLPAPER").flatMap(\.items)
         XCTAssertEqual(wallpaperHits.map(\.id), [.backdropAndAppearance])

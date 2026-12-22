@@ -32,7 +32,7 @@ final class M7RecallVaultTests: XCTestCase {
         let url = makeTempStorageURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 
-        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let now = Date()
         let vault = LKLocalRecallVault(storageURL: url, isEnabled: true)
 
         // Master switch off -> MUST NOT record
