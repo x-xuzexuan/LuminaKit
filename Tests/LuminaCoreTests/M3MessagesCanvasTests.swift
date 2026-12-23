@@ -218,7 +218,8 @@ final class M3MessagesCanvasTests: XCTestCase {
         let spans = LKMessagesGroupSpanPlanner.plan(rows: rows, maxBlocks: 4, blockGap: 10)
         XCTAssertEqual(spans.count, 4)
         XCTAssertEqual(spans[0].category, .pinned)
-        XCTAssertEqual(spans[0].separatorYs, [72])
+        // Single-row `.friends` sliver merged cleanly into adjacent `.pinned` block -> 2 internal separators.
+        XCTAssertEqual(spans[0].separatorYs, [72, 144])
         for i in 0..<(spans.count - 1) {
             XCTAssertLessThan(spans[i].maxY, spans[i + 1].minY)
         }
