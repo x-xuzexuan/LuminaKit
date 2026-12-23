@@ -657,7 +657,7 @@ public final class LKMessagesCanvasManager {
         }
         clearBackgroundIfNeeded(view)
         for sub in view.subviews where !String(describing: type(of: sub)).hasPrefix("LK") {
-            clearStoriesAndSubCollections(sub, depth: depth + 1)
+            clearStoriesAndSubCollections(in: sub, depth: depth + 1)
         }
     }
 
