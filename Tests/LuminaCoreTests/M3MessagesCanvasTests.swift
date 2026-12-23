@@ -180,4 +180,47 @@ final class M3MessagesCanvasTests: XCTestCase {
         XCTAssertTrue(messagesItem?.isAvailable == true)
         XCTAssertNil(messagesItem?.badgeText)
     }
+
+    func testGroupClassifierAndFourBlockSpanPlanner() {
+        // Explicit pinned, group, other, and friend classification.
+        XCTAssertEqual(
+            LKMessagesGroupClassifier.classify(texts: ["互动消息", "置顶"]),
+            .pinned
+        )
+        XCTAssertEqual(
+            LKMessagesGroupClassifier.classify(texts: ["AI1000人群", "[群主发言] 大家好"]),
+            .groups
+        )
+        XCTAssertEqual(
+            LKMessagesGroupClassifier.classify(texts: ["xz, 屿风眠, gif", "分享视频"]),
+            .groups
+        )
+        XCTAssertEqual(
+            LKMessagesGroupClassifier.classify(texts: ["互动消息", "赞了你的评论"]),
+            .other
+        )
+        XCTAssertEqual(
+            LKMessagesGroupClassifier.classify(texts: ["gif", "[分享视频]"]),
+            .friends
+        )
+
+        // Contiguous same-category rows merge into unified slabs, strictly capped at <= 4 blocks.
+        let rows: [LKMessagesRowFrame] = [
+            .init(minY: 0, maxY: 72, category: .pinned),
+            .init(minY: 72, maxY: 144, category: .pinned),
+            .init(minY: 144, maxY: 216, category: .friends),
+            .init(minY: 216, maxY: 288, category: .groups),
+            .init(minY: 288, maxY: 360, category: .groups),
+            .init(minY: 360, maxY: 432, category: .other),
+            .init(minY: 432, maxY: 504, category: .friends),
+            .init(minY: 504, maxY: 576, category: .groups),
+        ]
+        let spans = LKMessagesGroupSpanPlanner.plan(rows: rows, maxBlocks: 4, blockGap: 10)
+        XCTAssertEqual(spans.count, 4)
+        XCTAssertEqual(spans[0].category, .pinned)
+        XCTAssertEqual(spans[0].separatorYs, [72])
+        for i in 0..<(spans.count - 1) {
+            XCTAssertLessThan(spans[i].maxY, spans[i + 1].minY)
+        }
+    }
 }

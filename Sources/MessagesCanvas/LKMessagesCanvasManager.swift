@@ -3,25 +3,26 @@ import UIKit
 import LuminaCore
 import LKGlassKit
 
-/// Dedicated non-intercepting Liquid Glass card backdrop (`LK`-prefixed so host scanners ignore it)
-/// mounted inside a message row behind `cell.contentView` using genuine iOS 26/27 `UIGlassEffect` (`LKGlassSurface`).
+/// Single unified Liquid Glass slab (`LK`-prefixed so host scanners ignore it) spanning an entire
+/// conversation category block (`置顶` / `好友` / `群聊` / `其他`) inside the scroll view.
+///
+/// Rendering ONE `UIGlassEffect` per block (max 4 total on screen) eliminates per-row notification-bar
+/// capsule seams and matches genuine grouped iOS 27 Liquid Glass aesthetics at locked 120Hz.
 @MainActor
-private final class LKMessagesCardBackdropView: UIView {
-    private let glassSurface = LKGlassSurface(shape: .rounded(22), style: .clear)
-    private let hairlineSeparator = UIView()
-    private let edgeBorderLayer = CAShapeLayer()
-    private var leadingConstraint: NSLayoutConstraint?
-    private var trailingConstraint: NSLayoutConstraint?
-    private var lastCornerPosition: LKMessagesCardCornerPosition = .single
-    private var lastCornerRadius: CGFloat = 22
-    private var lastBorderWidth: CGFloat = 0
-    private var lastBorderColor: CGColor?
+private final class LKMessagesGroupGlassCardView: UIView {
+    private let glassSurface = LKGlassSurface(shape: .rounded(24), style: .clear)
+    private let borderLayer = CAShapeLayer()
+    private var separatorViews: [UIView] = []
+    private var currentCornerRadius: CGFloat = 24
+    private var currentBorderWidth: CGFloat = 0
+    private var currentBorderColor: CGColor?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         backgroundColor = .clear
         layer.cornerCurve = .continuous
+        layer.zPosition = -100
         clipsToBounds = true
 
         glassSurface.isUserInteractionEnabled = false
@@ -29,31 +30,16 @@ private final class LKMessagesCardBackdropView: UIView {
         glassSurface.followsGlobalGlassMaterial = true
         addSubview(glassSurface)
 
-        hairlineSeparator.isUserInteractionEnabled = false
-        hairlineSeparator.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(hairlineSeparator)
-
-        edgeBorderLayer.fillColor = UIColor.clear.cgColor
-        edgeBorderLayer.lineJoin = .round
-        edgeBorderLayer.lineCap = .round
-        layer.addSublayer(edgeBorderLayer)
+        borderLayer.fillColor = UIColor.clear.cgColor
+        borderLayer.lineJoin = .round
+        layer.addSublayer(borderLayer)
 
         NSLayoutConstraint.activate([
             glassSurface.topAnchor.constraint(equalTo: topAnchor),
             glassSurface.leadingAnchor.constraint(equalTo: leadingAnchor),
             glassSurface.trailingAnchor.constraint(equalTo: trailingAnchor),
             glassSurface.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            hairlineSeparator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 72),
-            hairlineSeparator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            hairlineSeparator.bottomAnchor.constraint(equalTo: bottomAnchor),
-            hairlineSeparator.heightAnchor.constraint(equalToConstant: 0.5),
         ])
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        updateOuterEdgeBorderPath()
     }
 
     @available(*, unavailable)
@@ -61,112 +47,76 @@ private final class LKMessagesCardBackdropView: UIView {
         fatalError("init(coder:) is not supported")
     }
 
-    func attach(to cell: UIView, horizontalInset: CGFloat) {
-        if superview !== cell {
-            removeFromSuperview()
-            translatesAutoresizingMaskIntoConstraints = false
-            cell.insertSubview(self, at: 0)
-            let lead = leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: horizontalInset)
-            let trail = trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -horizontalInset)
-            leadingConstraint = lead
-            trailingConstraint = trail
-            NSLayoutConstraint.activate([
-                topAnchor.constraint(equalTo: cell.topAnchor),
-                bottomAnchor.constraint(equalTo: cell.bottomAnchor),
-                lead,
-                trail,
-            ])
-        } else {
-            if cell.subviews.first !== self {
-                cell.sendSubviewToBack(self)
-            }
-            if abs((leadingConstraint?.constant ?? 0) - horizontalInset) > 0.5 {
-                leadingConstraint?.constant = horizontalInset
-                trailingConstraint?.constant = -horizontalInset
-            }
-        }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateBorderPath()
     }
 
-    func apply(style: LKMessagesSurfaceStyle, cornerPosition: LKMessagesCardCornerPosition, showSeparator: Bool) {
-        backgroundColor = .clear
-        layer.cornerRadius = CGFloat(style.cornerRadius)
-        glassSurface.updateShapeOnly(.rounded(CGFloat(style.cornerRadius)))
-        // Rich frosted glass surface over custom wallpaper (no extra *0.65 thinning).
+    func apply(style: LKMessagesSurfaceStyle, localSeparatorYs: [CGFloat], showSeparators: Bool) {
+        let radius = max(20, CGFloat(style.cornerRadius))
+        currentCornerRadius = radius
+        layer.cornerRadius = radius
+        glassSurface.updateShapeOnly(.rounded(radius))
+        // Rich frosted glass slab over custom wallpaper (one continuous optical surface per block).
         glassSurface.configure(
             tintColor: UIColor(white: style.fillWhite, alpha: style.fillAlpha),
             updateTint: true
         )
-        switch cornerPosition {
-        case .single:
-            layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        case .top:
-            layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-        case .middle:
-            layer.maskedCorners = []
-        case .bottom:
-            layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+
+        currentBorderWidth = CGFloat(style.borderWidth)
+        currentBorderColor = UIColor(white: style.borderWhite, alpha: style.borderAlpha).cgColor
+        updateBorderPath()
+
+        let sepCount = showSeparators ? localSeparatorYs.count : 0
+        while separatorViews.count < sepCount {
+            let line = UIView()
+            line.isUserInteractionEnabled = false
+            addSubview(line)
+            separatorViews.append(line)
         }
-        layer.borderWidth = 0
-        layer.borderColor = nil
-        lastCornerPosition = cornerPosition
-        lastCornerRadius = CGFloat(style.cornerRadius)
-        lastBorderWidth = CGFloat(style.borderWidth)
-        lastBorderColor = UIColor(white: style.borderWhite, alpha: style.borderAlpha).cgColor
-        updateOuterEdgeBorderPath()
-        hairlineSeparator.backgroundColor = UIColor(white: style.separatorWhite, alpha: style.separatorAlpha)
-        hairlineSeparator.isHidden = !showSeparator
+        let sepColor = UIColor(white: style.separatorWhite, alpha: max(0.11, style.separatorAlpha))
+        let leadingX: CGFloat = 72
+        let trailingPad: CGFloat = 16
+        for (idx, line) in separatorViews.enumerated() {
+            if idx < sepCount {
+                line.isHidden = false
+                line.backgroundColor = sepColor
+                line.frame = CGRect(
+                    x: leadingX,
+                    y: localSeparatorYs[idx],
+                    width: max(0, bounds.width - leadingX - trailingPad),
+                    height: 0.5
+                )
+            } else {
+                line.isHidden = true
+            }
+        }
     }
 
-    private func updateOuterEdgeBorderPath() {
-        guard lastBorderWidth > 0, let color = lastBorderColor, bounds.width > 1, bounds.height > 1 else {
-            edgeBorderLayer.isHidden = true
+    private func updateBorderPath() {
+        guard currentBorderWidth > 0, let color = currentBorderColor, bounds.width > 2, bounds.height > 2 else {
+            borderLayer.isHidden = true
             return
         }
-        let inset = lastBorderWidth * 0.5
+        let inset = currentBorderWidth * 0.5
         let rect = bounds.insetBy(dx: inset, dy: inset)
-        let r = min(lastCornerRadius, min(rect.width, rect.height) * 0.5)
-        let path = UIBezierPath()
-        switch lastCornerPosition {
-        case .single:
-            path.append(UIBezierPath(roundedRect: rect, cornerRadius: r))
-        case .top:
-            path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
-            path.addArc(withCenter: CGPoint(x: rect.minX + r, y: rect.minY + r), radius: r, startAngle: .pi, endAngle: .pi * 1.5, clockwise: true)
-            path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
-            path.addArc(withCenter: CGPoint(x: rect.maxX - r, y: rect.minY + r), radius: r, startAngle: .pi * 1.5, endAngle: 0, clockwise: true)
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        case .middle:
-            path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-            path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        case .bottom:
-            path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - r))
-            path.addArc(withCenter: CGPoint(x: rect.minX + r, y: rect.maxY - r), radius: r, startAngle: .pi, endAngle: .pi * 0.5, clockwise: false)
-            path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.maxY))
-            path.addArc(withCenter: CGPoint(x: rect.maxX - r, y: rect.maxY - r), radius: r, startAngle: .pi * 0.5, endAngle: 0, clockwise: false)
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        }
+        let r = min(currentCornerRadius, min(rect.width, rect.height) * 0.5)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        edgeBorderLayer.isHidden = false
-        edgeBorderLayer.frame = bounds
-        edgeBorderLayer.path = path.cgPath
-        edgeBorderLayer.lineWidth = lastBorderWidth
-        edgeBorderLayer.strokeColor = color
+        borderLayer.isHidden = false
+        borderLayer.frame = bounds
+        borderLayer.path = UIBezierPath(roundedRect: rect, cornerRadius: r).cgPath
+        borderLayer.lineWidth = currentBorderWidth
+        borderLayer.strokeColor = color
         CATransaction.commit()
     }
 }
 
-/// Safe, zero-global-swizzle M3 Messages Canvas manager.
+/// Safe, zero-global-swizzle M3/M7.5 Messages Canvas manager.
 ///
-/// Design invariants:
-/// - **Zero global `UIView`/`CALayer` swizzles** (`globalHooks=0` preserved from M2.12).
-/// - **100% lossless rollback** on toggle-off, leaving `.messages`, or `masterEnabled = false`.
-/// - **Single-scroll KVO + lightweight 0.45s reconciliation timer** active ONLY on `.messages`.
-/// - Live-tracks `LKGlobalGlassThemeController` preview & commit notifications for zero-stall 120Hz tuning.
+/// Renders at most **4 unified Liquid Glass slabs** (`置顶` / `好友` / `群聊` / `其他`) directly
+/// behind visible rows inside the scroll view — zero per-row capsule strips, zero global hooks,
+/// 100% lossless rollback, and live 120Hz tracking of `LKGlobalGlassThemeController`.
 @MainActor
 public final class LKMessagesCanvasManager {
     public static let shared = LKMessagesCanvasManager()
@@ -191,14 +141,16 @@ public final class LKMessagesCanvasManager {
         init(_ value: SavedLayerOpacity) { self.value = value }
     }
 
-    private struct SavedLabelColor {
+    private struct SavedLabelAppearance {
         let originalColor: UIColor?
+        let originalAttributedText: NSAttributedString?
         var lastAppliedColor: UIColor?
+        var lastAppliedAttributedText: NSAttributedString?
     }
 
     private final class SavedLabelBox {
-        var value: SavedLabelColor
-        init(_ value: SavedLabelColor) { self.value = value }
+        var value: SavedLabelAppearance
+        init(_ value: SavedLabelAppearance) { self.value = value }
     }
 
     private struct SavedTableState {
@@ -217,10 +169,23 @@ public final class LKMessagesCanvasManager {
         init(_ value: SavedTableState) { self.value = value }
     }
 
+    private struct SavedNavBarState {
+        let isTranslucent: Bool
+        let standardAppearance: UINavigationBarAppearance
+        let scrollEdgeAppearance: UINavigationBarAppearance?
+        let compactAppearance: UINavigationBarAppearance?
+    }
+
+    private final class SavedNavBarBox {
+        let value: SavedNavBarState
+        init(_ value: SavedNavBarState) { self.value = value }
+    }
+
     public private(set) var isActive = false
     private weak var activeVC: UIViewController?
     private weak var activeWindow: UIWindow?
     private weak var observedScrollView: UIScrollView?
+    private weak var groupCardHostScrollView: UIScrollView?
     private var scrollObservation: NSKeyValueObservation?
     private var reconcileTimer: Timer?
 
@@ -236,32 +201,22 @@ public final class LKMessagesCanvasManager {
     private var lastIsDark = true
     private var lastMiddlePolarity: TextPolarity = .lightInkOnDarkGlass
 
-    private struct SavedNavBarState {
-        let isTranslucent: Bool
-        let standardAppearance: UINavigationBarAppearance
-        let scrollEdgeAppearance: UINavigationBarAppearance?
-        let compactAppearance: UINavigationBarAppearance?
-    }
-
-    private final class SavedNavBarBox {
-        let value: SavedNavBarState
-        init(_ value: SavedNavBarState) { self.value = value }
-    }
-
     private let savedViewStates = NSMapTable<UIView, SavedViewBox>.weakToStrongObjects()
     private let savedLayerStates = NSMapTable<CALayer, SavedLayerBox>.weakToStrongObjects()
     private let modifiedLayers = NSHashTable<CALayer>.weakObjects()
     private let savedTableStates = NSMapTable<UITableView, SavedTableBox>.weakToStrongObjects()
     private let savedNavBarStates = NSMapTable<UINavigationBar, SavedNavBarBox>.weakToStrongObjects()
     private let trackedNavBars = NSHashTable<UINavigationBar>.weakObjects()
-    private let savedLabelColors = NSMapTable<UILabel, SavedLabelBox>.weakToStrongObjects()
+    private let savedLabelAppearances = NSMapTable<UILabel, SavedLabelBox>.weakToStrongObjects()
     private let recoloredLabels = NSHashTable<UILabel>.weakObjects()
     private let clearedViews = NSHashTable<UIView>.weakObjects()
     private let trackedLists = NSHashTable<UIScrollView>.weakObjects()
     private let styledCells = NSHashTable<UIView>.weakObjects()
     private let clearedChrome = NSHashTable<UIView>.weakObjects()
-    private let cardBackdrops = NSMapTable<UIView, LKMessagesCardBackdropView>.weakToStrongObjects()
-    private let allCardBackdrops = NSHashTable<LKMessagesCardBackdropView>.weakObjects()
+
+    /// Strictly capped pool of 4 reusable big Liquid Glass group cards (`置顶`/`好友`/`群聊`/`其他`).
+    private var groupCardPool: [LKMessagesGroupGlassCardView] = []
+    private var visibleGroupCardCount: Int = 0
     private var topOpaqueProbe: String = "none"
 
     private init() {
@@ -281,7 +236,7 @@ public final class LKMessagesCanvasManager {
 
     public var diagnosticSummary: String {
         let vcName = activeVC.map { String(describing: type(of: $0)) } ?? "none"
-        return "messages-canvas=\(isActive ? "ON" : "OFF")(vc=\(vcName),lists=\(trackedLists.allObjects.count),cells=\(styledCells.allObjects.count),cleared=\(clearedViews.allObjects.count),cards=\(allCardBackdrops.allObjects.count),hdr=\(clearedChrome.allObjects.count),blk=\(topOpaqueProbe))"
+        return "messages-canvas=\(isActive ? "ON" : "OFF")(vc=\(vcName),lists=\(trackedLists.allObjects.count),cells=\(styledCells.allObjects.count),cleared=\(clearedViews.allObjects.count),cards=\(visibleGroupCardCount),hdr=\(clearedChrome.allObjects.count),blk=\(topOpaqueProbe))"
     }
 
     /// Synchronizes MessagesCanvas against current host state, scope, appearance, and wallpaper.
@@ -330,7 +285,7 @@ public final class LKMessagesCanvasManager {
         startReconcileTimerIfNeeded()
     }
 
-    /// Losslessly restores every modified host view, table separator, and removes all card backdrops.
+    /// Losslessly restores every modified host view, table separator, attributed text, and removes all group cards.
     public func restoreAll() {
         scrollObservation?.invalidate()
         scrollObservation = nil
@@ -338,11 +293,11 @@ public final class LKMessagesCanvasManager {
         reconcileTimer?.invalidate()
         reconcileTimer = nil
 
-        for backdrop in allCardBackdrops.allObjects {
-            backdrop.removeFromSuperview()
+        for card in groupCardPool {
+            card.removeFromSuperview()
         }
-        allCardBackdrops.removeAllObjects()
-        cardBackdrops.removeAllObjects()
+        groupCardHostScrollView = nil
+        visibleGroupCardCount = 0
 
         for case let table as UITableView in trackedLists.allObjects {
             if let saved = savedTableStates.object(forKey: table)?.value {
@@ -375,11 +330,15 @@ public final class LKMessagesCanvasManager {
         modifiedLayers.removeAllObjects()
 
         for label in recoloredLabels.allObjects {
-            if let saved = savedLabelColors.object(forKey: label)?.value {
-                label.textColor = saved.originalColor
+            if let saved = savedLabelAppearances.object(forKey: label)?.value {
+                if let origAttr = saved.originalAttributedText {
+                    label.attributedText = origAttr
+                } else {
+                    label.textColor = saved.originalColor
+                }
             }
         }
-        savedLabelColors.removeAllObjects()
+        savedLabelAppearances.removeAllObjects()
         recoloredLabels.removeAllObjects()
 
         for bar in trackedNavBars.allObjects {
@@ -417,17 +376,15 @@ public final class LKMessagesCanvasManager {
             hasWallpaper: lastHasWallpaper,
             reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
         )
-        refreshVisibleCardStylesOnly()
+        refreshVisibleListAndGroupCards()
     }
 
-    private func refreshVisibleCardStylesOnly() {
+    private func refreshVisibleListAndGroupCards() {
         guard let rootView = activeVC?.viewIfLoaded, let window = activeWindow else { return }
-        for list in trackedLists.allObjects {
-            if let tv = list as? UITableView {
-                styleVisibleTableCells(in: tv, window: window)
-            } else if let cv = list as? UICollectionView {
-                styleVisibleCollectionCells(in: cv, window: window)
-            }
+        if let tv = observedScrollView as? UITableView {
+            styleVisibleTableCells(in: tv, window: window)
+        } else if let cv = observedScrollView as? UICollectionView {
+            styleVisibleCollectionCells(in: cv, window: window)
         }
         if rootView.window == nil {
             restoreAll()
@@ -478,7 +435,6 @@ public final class LKMessagesCanvasManager {
            lastConfig.messagesCanvas.transparentizeHeader {
             makeNavBarTransparentIfNeeded(navBar)
         }
-        // Clear any opaque black header sibling sitting directly inside nav/container above `rootView`.
         if let navView = activeVC?.navigationController?.viewIfLoaded, navView !== rootView, navView !== window {
             clearBackgroundIfNeeded(navView)
             for sub in navView.subviews where sub !== rootView && !String(describing: type(of: sub)).hasPrefix("LK") {
@@ -524,6 +480,11 @@ public final class LKMessagesCanvasManager {
 
             if let cv = view as? UICollectionView, !cv.isPagingEnabled {
                 let area = cv.bounds.width * cv.bounds.height
+                // Horizontal stories strip (`限时日常`): clear opaque white background & adapt caption labels.
+                if cv.bounds.height >= 64 && cv.bounds.height < 240 && cv.bounds.width >= window.bounds.width * 0.72 {
+                    clearStoriesStripCollectionView(cv)
+                    return
+                }
                 if cv.bounds.height >= 240 && cv.bounds.width >= window.bounds.width * 0.72 {
                     trackedLists.add(cv)
                     clearBackgroundIfNeeded(cv)
@@ -597,6 +558,24 @@ public final class LKMessagesCanvasManager {
         }
     }
 
+    private func clearStoriesStripCollectionView(_ cv: UICollectionView) {
+        clearBackgroundIfNeeded(cv)
+        if let bgView = cv.backgroundView {
+            clearBackgroundIfNeeded(bgView)
+        }
+        if let superV = cv.superview, superV.bounds.height < 240 {
+            clearBackgroundIfNeeded(superV)
+            if let grandV = superV.superview, grandV.bounds.height < 240 {
+                clearBackgroundIfNeeded(grandV)
+            }
+        }
+        for cell in cv.visibleCells {
+            clearBackgroundIfNeeded(cell)
+            clearBackgroundIfNeeded(cell.contentView)
+            clearHeaderSubtree(cell.contentView, depth: 0)
+        }
+    }
+
     private func clearTableChrome(_ tableView: UITableView, window: UIWindow) {
         if savedTableStates.object(forKey: tableView) == nil {
             savedTableStates.setObject(
@@ -624,7 +603,8 @@ public final class LKMessagesCanvasManager {
             tableView.separatorStyle = saved.separatorStyle
             tableView.separatorColor = saved.separatorColor
         }
-        if let header = tableView.tableHeaderView, lastConfig.messagesCanvas.transparentizeHeader {
+        if let header = tableView.tableHeaderView {
+            clearStoriesAndSubCollections(in: header, depth: 0)
             clearHeaderSubtree(header, depth: 0)
         }
         if let footer = tableView.tableFooterView {
@@ -633,9 +613,22 @@ public final class LKMessagesCanvasManager {
         styleVisibleTableCells(in: tableView, window: window)
     }
 
+    private func clearStoriesAndSubCollections(in view: UIView, depth: Int) {
+        guard depth < 6 else { return }
+        if let cv = view as? UICollectionView {
+            clearStoriesStripCollectionView(cv)
+            return
+        }
+        clearBackgroundIfNeeded(view)
+        for sub in view.subviews where !String(describing: type(of: sub)).hasPrefix("LK") {
+            clearStoriesAndSubCollections(sub, depth: depth + 1)
+        }
+    }
+
+    // MARK: - 4-Block Unified Liquid Glass Slabs
+
     private func styleVisibleTableCells(in tableView: UITableView, window: UIWindow) {
-        let grouped = lastConfig.messagesCanvas.groupedCardsEnabled
-        let inset = CGFloat(lastStyle.horizontalInset)
+        var rowFrames: [LKMessagesRowFrame] = []
 
         for cell in tableView.visibleCells {
             guard LKMessagesCellFilter.isStyleableRow(
@@ -648,25 +641,38 @@ public final class LKMessagesCanvasManager {
             clearCellBackgroundHierarchy(cell: cell, contentView: cell.contentView)
             styledCells.add(cell)
 
-            if grouped {
+            if lastConfig.messagesCanvas.groupedCardsEnabled {
+                let texts = collectCellTexts(from: cell)
                 let ip = tableView.indexPath(for: cell)
-                let count = ip.map { tableView.numberOfRows(inSection: $0.section) } ?? 1
-                let row = ip?.row ?? 0
-                let pos = LKMessagesCardCornerPosition.resolve(row: row, rowCountInSection: count)
-                let showSep = (pos == .top || pos == .middle) && lastConfig.messagesCanvas.clearSeparators
-                let backdrop = ensureCardBackdrop(for: cell, horizontalInset: inset)
-                backdrop.apply(style: lastStyle, cornerPosition: pos, showSeparator: showSep)
-            } else {
-                removeCardBackdrop(for: cell)
+                let sectionIdx = ip?.section ?? 0
+                let headerTitle: String? = ip.flatMap {
+                    tableView.dataSource?.tableView?(tableView, titleForHeaderInSection: $0.section) ?? nil
+                }
+                let category = LKMessagesGroupClassifier.classify(
+                    texts: texts,
+                    sectionHeaderText: headerTitle,
+                    sectionIndex: sectionIdx
+                )
+                let frameInTable = cell.convert(cell.bounds, to: tableView)
+                rowFrames.append(LKMessagesRowFrame(
+                    minY: frameInTable.minY,
+                    maxY: frameInTable.maxY,
+                    category: category
+                ))
             }
         }
+
+        renderGroupGlassCards(in: tableView, rowFrames: rowFrames)
     }
 
     private func styleVisibleCollectionCells(in collectionView: UICollectionView, window: UIWindow) {
-        let grouped = lastConfig.messagesCanvas.groupedCardsEnabled
-        let inset = CGFloat(lastStyle.horizontalInset)
+        var rowFrames: [LKMessagesRowFrame] = []
 
         for cell in collectionView.visibleCells {
+            // Also clean compact stories row inside a vertical collection view header/section.
+            if cell.bounds.height >= 64 && cell.bounds.height <= 168 && cell.bounds.width >= window.bounds.width * 0.72 {
+                clearStoriesAndSubCollections(in: cell.contentView, depth: 0)
+            }
             guard LKMessagesCellFilter.isStyleableRow(
                 frameWidth: cell.bounds.width,
                 windowWidth: window.bounds.width,
@@ -677,19 +683,122 @@ public final class LKMessagesCanvasManager {
             clearCellBackgroundHierarchy(cell: cell, contentView: cell.contentView)
             styledCells.add(cell)
 
-            if grouped {
+            if lastConfig.messagesCanvas.groupedCardsEnabled {
+                let texts = collectCellTexts(from: cell)
+                // Skip horizontal stories wrapper cell so it doesn't get wrapped in a glass slab.
+                if texts.contains(where: { $0.contains("限时日常") }) {
+                    continue
+                }
                 let ip = collectionView.indexPath(for: cell)
-                let count = ip.map { collectionView.numberOfItems(inSection: $0.section) } ?? 1
-                let row = ip?.item ?? 0
-                let pos = LKMessagesCardCornerPosition.resolve(row: row, rowCountInSection: count)
-                let showSep = (pos == .top || pos == .middle) && lastConfig.messagesCanvas.clearSeparators
-                let backdrop = ensureCardBackdrop(for: cell, horizontalInset: inset)
-                backdrop.apply(style: lastStyle, cornerPosition: pos, showSeparator: showSep)
+                let sectionIdx = ip?.section ?? 0
+                let category = LKMessagesGroupClassifier.classify(
+                    texts: texts,
+                    sectionHeaderText: nil,
+                    sectionIndex: sectionIdx
+                )
+                let frameInList = cell.convert(cell.bounds, to: collectionView)
+                rowFrames.append(LKMessagesRowFrame(
+                    minY: frameInList.minY,
+                    maxY: frameInList.maxY,
+                    category: category
+                ))
+            }
+        }
+
+        renderGroupGlassCards(in: collectionView, rowFrames: rowFrames)
+    }
+
+    private func renderGroupGlassCards(in scrollView: UIScrollView, rowFrames: [LKMessagesRowFrame]) {
+        guard lastConfig.messagesCanvas.groupedCardsEnabled, !rowFrames.isEmpty else {
+            for card in groupCardPool {
+                card.isHidden = true
+            }
+            visibleGroupCardCount = 0
+            return
+        }
+
+        let spans = LKMessagesGroupSpanPlanner.plan(rows: rowFrames, maxBlocks: 4, blockGap: 10)
+        ensureGroupCardPool(count: spans.count, mountedIn: scrollView)
+
+        let inset = CGFloat(lastStyle.horizontalInset)
+        let cardWidth = max(0, scrollView.bounds.width - inset * 2)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for idx in 0..<groupCardPool.count {
+            let card = groupCardPool[idx]
+            if idx < spans.count {
+                let span = spans[idx]
+                card.isHidden = false
+                card.frame = CGRect(
+                    x: inset,
+                    y: span.minY,
+                    width: cardWidth,
+                    height: max(24, span.maxY - span.minY)
+                )
+                let localSeps = span.separatorYs.map { $0 - span.minY }
+                card.apply(
+                    style: lastStyle,
+                    localSeparatorYs: localSeps,
+                    showSeparators: lastConfig.messagesCanvas.clearSeparators
+                )
+                if scrollView.subviews.first !== card {
+                    scrollView.sendSubviewToBack(card)
+                }
             } else {
-                removeCardBackdrop(for: cell)
+                card.isHidden = true
+            }
+        }
+        CATransaction.commit()
+        visibleGroupCardCount = spans.count
+    }
+
+    private func ensureGroupCardPool(count: Int, mountedIn scrollView: UIScrollView) {
+        let needed = min(4, max(0, count))
+        while groupCardPool.count < needed {
+            groupCardPool.append(LKMessagesGroupGlassCardView())
+        }
+        if groupCardHostScrollView !== scrollView {
+            for card in groupCardPool {
+                card.removeFromSuperview()
+                scrollView.insertSubview(card, at: 0)
+            }
+            groupCardHostScrollView = scrollView
+        } else {
+            for card in groupCardPool where card.superview !== scrollView {
+                scrollView.insertSubview(card, at: 0)
             }
         }
     }
+
+    private func collectCellTexts(from cell: UIView) -> [String] {
+        var collected: [String] = []
+        if let acc = cell.accessibilityLabel, !acc.isEmpty {
+            collected.append(acc)
+        }
+        func walk(_ view: UIView, depth: Int) {
+            guard depth < 6, collected.count < 8 else { return }
+            if String(describing: type(of: view)).hasPrefix("LK") { return }
+            if let label = view as? UILabel {
+                if let text = label.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                    collected.append(text)
+                } else if let attr = label.attributedText?.string.trimmingCharacters(in: .whitespacesAndNewlines), !attr.isEmpty {
+                    collected.append(attr)
+                }
+                return
+            }
+            if let acc = view.accessibilityLabel, !acc.isEmpty, acc.count <= 40 {
+                collected.append(acc)
+            }
+            for sub in view.subviews {
+                walk(sub, depth: depth + 1)
+            }
+        }
+        walk(cell, depth: 0)
+        return collected
+    }
+
+    // MARK: - Background Clearing & Lossless Adaptive Ink
 
     private func clearCellBackgroundHierarchy(cell: UIView, contentView: UIView) {
         clearBackgroundIfNeeded(cell)
@@ -703,7 +812,6 @@ public final class LKMessagesCanvasManager {
         func walk(_ container: UIView, depth: Int) {
             guard depth < 8 else { return }
             for sub in container.subviews {
-                if sub is LKMessagesCardBackdropView { continue }
                 if String(describing: type(of: sub)).hasPrefix("LK") { continue }
                 if let label = sub as? UILabel {
                     applyAdaptiveInkIfNeeded(to: label)
@@ -729,25 +837,6 @@ public final class LKMessagesCanvasManager {
             }
         }
         walk(contentView, depth: 0)
-    }
-
-    private func ensureCardBackdrop(for cell: UIView, horizontalInset: CGFloat) -> LKMessagesCardBackdropView {
-        if let existing = cardBackdrops.object(forKey: cell) {
-            existing.attach(to: cell, horizontalInset: horizontalInset)
-            return existing
-        }
-        let backdrop = LKMessagesCardBackdropView()
-        backdrop.attach(to: cell, horizontalInset: horizontalInset)
-        cardBackdrops.setObject(backdrop, forKey: cell)
-        allCardBackdrops.add(backdrop)
-        return backdrop
-    }
-
-    private func removeCardBackdrop(for cell: UIView) {
-        guard let existing = cardBackdrops.object(forKey: cell) else { return }
-        existing.removeFromSuperview()
-        cardBackdrops.removeObject(forKey: cell)
-        allCardBackdrops.remove(existing)
     }
 
     @discardableResult
@@ -863,61 +952,99 @@ public final class LKMessagesCanvasManager {
 
     private func applyAdaptiveInkIfNeeded(to label: UILabel) {
         guard lastHasWallpaper else { return }
-        // Refresh baseline if cell reuse or host theme update replaced textColor.
+        if hasVividPillAncestor(label) { return }
+
+        let currentAttr = label.attributedText
         let currentColor = label.textColor
+
         let box: SavedLabelBox
-        if let existing = savedLabelColors.object(forKey: label) {
-            if let lastApplied = existing.value.lastAppliedColor,
-               let currentColor,
-               !colorsRoughlyEqual(currentColor, lastApplied) {
-                existing.value = SavedLabelColor(originalColor: currentColor, lastAppliedColor: nil)
+        if let existing = savedLabelAppearances.object(forKey: label) {
+            if let lastAttr = existing.value.lastAppliedAttributedText,
+               let currentAttr,
+               currentAttr !== lastAttr && currentAttr.string != lastAttr.string {
+                existing.value = SavedLabelAppearance(
+                    originalColor: currentColor,
+                    originalAttributedText: currentAttr,
+                    lastAppliedColor: nil,
+                    lastAppliedAttributedText: nil
+                )
+            } else if let lastColor = existing.value.lastAppliedColor,
+                      let currentColor,
+                      !colorsRoughlyEqual(currentColor, lastColor),
+                      currentAttr == nil {
+                existing.value = SavedLabelAppearance(
+                    originalColor: currentColor,
+                    originalAttributedText: nil,
+                    lastAppliedColor: nil,
+                    lastAppliedAttributedText: nil
+                )
             }
             box = existing
         } else {
-            box = SavedLabelBox(SavedLabelColor(originalColor: currentColor, lastAppliedColor: nil))
-            savedLabelColors.setObject(box, forKey: label)
+            box = SavedLabelBox(SavedLabelAppearance(
+                originalColor: currentColor,
+                originalAttributedText: currentAttr,
+                lastAppliedColor: nil,
+                lastAppliedAttributedText: nil
+            ))
+            savedLabelAppearances.setObject(box, forKey: label)
             recoloredLabels.add(label)
         }
-        guard let original = box.value.originalColor else { return }
-        // Never overwrite vivid badge/unread/streak labels (red, orange, green, blue) or labels inside colored pills.
-        if hasVividPillAncestor(label) {
-            if box.value.lastAppliedColor != nil {
-                label.textColor = original
-                box.value.lastAppliedColor = nil
-            }
-            return
-        }
-        let resolved = original.resolvedColor(with: label.traitCollection)
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0, w: CGFloat = 0
-        let lum: Double
-        if resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
-            let spread = max(r, max(g, b)) - min(r, min(g, b))
-            if spread >= 0.28 {
-                if box.value.lastAppliedColor != nil {
-                    label.textColor = original
-                    box.value.lastAppliedColor = nil
+
+        // Handle NSAttributedString neutral dark spans without touching orange/red/green badges.
+        if let origAttr = box.value.originalAttributedText, origAttr.length > 0 {
+            if lastStyle.useDarkInkSurface {
+                let mutable = NSMutableAttributedString(attributedString: origAttr)
+                var changed = false
+                let fullRange = NSRange(location: 0, length: mutable.length)
+                mutable.enumerateAttribute(.foregroundColor, in: fullRange, options: []) { value, range, _ in
+                    guard let color = value as? UIColor else { return }
+                    if let target = adaptedColor(from: color, traits: label.traitCollection, forDarkGlass: true) {
+                        mutable.addAttribute(.foregroundColor, value: target, range: range)
+                        changed = true
+                    }
                 }
-                return
+                if changed {
+                    label.attributedText = mutable
+                    box.value.lastAppliedAttributedText = mutable
+                    return
+                }
+            } else if box.value.lastAppliedAttributedText != nil {
+                label.attributedText = origAttr
+                box.value.lastAppliedAttributedText = nil
             }
-            lum = WCAGContrastChecker.relativeLuminance(r: Double(r), g: Double(g), b: Double(b))
-        } else if resolved.getWhite(&w, alpha: &a) {
-            lum = WCAGContrastChecker.relativeLuminance(r: Double(w), g: Double(w), b: Double(w))
-        } else {
-            return
         }
-        if lastStyle.useDarkInkSurface && lum < 0.42 {
-            let targetAlpha: CGFloat = lum < 0.12 ? 0.96 : 0.74
-            let next = UIColor(white: 1.0, alpha: targetAlpha)
-            label.textColor = next
-            box.value.lastAppliedColor = next
-        } else if !lastStyle.useDarkInkSurface && lum > 0.65 {
-            let next = UIColor(white: 0.08, alpha: lum > 0.85 ? 0.94 : 0.68)
+
+        guard let original = box.value.originalColor else { return }
+        if let next = adaptedColor(from: original, traits: label.traitCollection, forDarkGlass: lastStyle.useDarkInkSurface) {
             label.textColor = next
             box.value.lastAppliedColor = next
         } else if box.value.lastAppliedColor != nil {
             label.textColor = original
             box.value.lastAppliedColor = nil
         }
+    }
+
+    private func adaptedColor(from original: UIColor, traits: UITraitCollection, forDarkGlass: Bool) -> UIColor? {
+        let resolved = original.resolvedColor(with: traits)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0, w: CGFloat = 0
+        let lum: Double
+        if resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            let spread = max(r, max(g, b)) - min(r, min(g, b))
+            if spread >= 0.28 { return nil }
+            lum = WCAGContrastChecker.relativeLuminance(r: Double(r), g: Double(g), b: Double(b))
+        } else if resolved.getWhite(&w, alpha: &a) {
+            lum = WCAGContrastChecker.relativeLuminance(r: Double(w), g: Double(w), b: Double(w))
+        } else {
+            return nil
+        }
+        if forDarkGlass && lum < 0.45 {
+            return UIColor(white: 1.0, alpha: lum < 0.14 ? 0.96 : 0.76)
+        }
+        if !forDarkGlass && lum > 0.65 {
+            return UIColor(white: 0.08, alpha: lum > 0.85 ? 0.94 : 0.70)
+        }
+        return nil
     }
 
     private func hasVividPillAncestor(_ label: UILabel) -> Bool {
