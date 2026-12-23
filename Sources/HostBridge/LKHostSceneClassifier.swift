@@ -170,9 +170,25 @@ public enum LKDockVisibilityPolicy {
         scope: SceneScope,
         selectedTab: LKHostTabKind?,
         isPushedOrModal: Bool,
-        isExcludedScreen: Bool
+        isExcludedScreen: Bool,
+        mountMode: LKDockMountMode = .windowFallback,
+        hostBarDesiredVisible: Bool = true
     ) -> Bool {
-        guard shouldSuppressHostBar, !isPushedOrModal, !isExcludedScreen else {
+        guard shouldSuppressHostBar, !isExcludedScreen else {
+            return false
+        }
+        if mountMode == .sameLayerAsHostBar {
+            // Same-layer dock lives beneath pushed/modal views naturally, so it mirrors the
+            // host bar's own visibility intent and stays visible in place for swipe-back reveals!
+            guard hostBarDesiredVisible else {
+                return false
+            }
+            if scope == .chatRoom || scope == .profileOther {
+                return !isPushedOrModal
+            }
+            return true
+        }
+        guard !isPushedOrModal else {
             return false
         }
         switch scope {

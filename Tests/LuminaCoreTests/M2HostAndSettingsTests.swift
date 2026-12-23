@@ -691,4 +691,116 @@ final class M2HostAndSettingsTests: XCTestCase {
         XCTAssertTrue(LKBottomChromeFilter.isBottomDecorationClassName("AWETabBarSkinContainerView"))
         XCTAssertFalse(LKBottomChromeFilter.isBottomDecorationClassName("UIView"))
     }
+
+    // MARK: - M7.7 Same-Layer Dock Mirroring & Zero-Flash Backdrop Handoff
+
+    func testHostBarDesiredVisibilityAndSameLayerContainerPlanner() {
+        XCTAssertTrue(LKHostBarDesiredVisibility(alpha: 1.0, hidden: false).isVisible)
+        XCTAssertTrue(LKHostBarDesiredVisibility(alpha: 0.25, hidden: false).isVisible)
+        XCTAssertFalse(LKHostBarDesiredVisibility(alpha: 0.0, hidden: false).isVisible)
+        XCTAssertFalse(LKHostBarDesiredVisibility(alpha: 0.01, hidden: false).isVisible)
+        XCTAssertFalse(LKHostBarDesiredVisibility(alpha: 1.0, hidden: true).isVisible)
+
+        let windowSize = CGSize(width: 393, height: 852)
+        XCTAssertTrue(LKDockHostContainerPlanner.canHostSameLayerDock(containerSize: windowSize, windowSize: windowSize))
+        XCTAssertFalse(LKDockHostContainerPlanner.canHostSameLayerDock(containerSize: CGSize(width: 393, height: 83), windowSize: windowSize))
+        XCTAssertFalse(LKDockHostContainerPlanner.canHostSameLayerDock(containerSize: CGSize(width: 200, height: 852), windowSize: windowSize))
+
+        XCTAssertEqual(
+            LKDockHostContainerPlanner.resolveMountMode(hasValidHostContainer: true, isHostBarInWindow: true),
+            .sameLayerAsHostBar
+        )
+        XCTAssertEqual(
+            LKDockHostContainerPlanner.resolveMountMode(hasValidHostContainer: false, isHostBarInWindow: true),
+            .windowFallback
+        )
+        XCTAssertEqual(
+            LKDockHostContainerPlanner.resolveMountMode(hasValidHostContainer: true, isHostBarInWindow: false),
+            .windowFallback
+        )
+
+        // Same-layer dock stays mounted beneath pushed/modal views for swipe-back reveal,
+        // while immediately mirroring the host tab bar's own hide request.
+        XCTAssertTrue(
+            LKDockVisibilityPolicy.shouldShowDock(
+                shouldSuppressHostBar: true,
+                scope: .homeFeed,
+                selectedTab: .home,
+                isPushedOrModal: true,
+                isExcludedScreen: false,
+                mountMode: .sameLayerAsHostBar,
+                hostBarDesiredVisible: true
+            )
+        )
+        XCTAssertFalse(
+            LKDockVisibilityPolicy.shouldShowDock(
+                shouldSuppressHostBar: true,
+                scope: .homeFeed,
+                selectedTab: .home,
+                isPushedOrModal: false,
+                isExcludedScreen: false,
+                mountMode: .sameLayerAsHostBar,
+                hostBarDesiredVisible: false
+            )
+        )
+        XCTAssertFalse(
+            LKDockVisibilityPolicy.shouldShowDock(
+                shouldSuppressHostBar: true,
+                scope: .chatRoom,
+                selectedTab: .messages,
+                isPushedOrModal: true,
+                isExcludedScreen: false,
+                mountMode: .sameLayerAsHostBar,
+                hostBarDesiredVisible: true
+            )
+        )
+    }
+
+    func testBackdropMountPlannerEliminatesSameHostAndDescendantDetachFlashes() {
+        XCTAssertEqual(
+            LKBackdropMountPlanner.plan(
+                shouldDisplay: true,
+                hasCurrentMount: true,
+                isSameHost: true,
+                isCandidateDescendantOfCurrent: false
+            ),
+            .keepCurrent
+        )
+        XCTAssertEqual(
+            LKBackdropMountPlanner.plan(
+                shouldDisplay: true,
+                hasCurrentMount: true,
+                isSameHost: false,
+                isCandidateDescendantOfCurrent: true
+            ),
+            .keepCurrent
+        )
+        XCTAssertEqual(
+            LKBackdropMountPlanner.plan(
+                shouldDisplay: true,
+                hasCurrentMount: true,
+                isSameHost: false,
+                isCandidateDescendantOfCurrent: false
+            ),
+            .seamlessHandoff
+        )
+        XCTAssertEqual(
+            LKBackdropMountPlanner.plan(
+                shouldDisplay: false,
+                hasCurrentMount: true,
+                isSameHost: true,
+                isCandidateDescendantOfCurrent: false
+            ),
+            .detach
+        )
+        XCTAssertEqual(
+            LKBackdropMountPlanner.plan(
+                shouldDisplay: false,
+                hasCurrentMount: false,
+                isSameHost: false,
+                isCandidateDescendantOfCurrent: false
+            ),
+            .keepCurrent
+        )
+    }
 }

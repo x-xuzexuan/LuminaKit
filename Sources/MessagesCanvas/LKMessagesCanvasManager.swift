@@ -944,14 +944,24 @@ public final class LKMessagesCanvasManager {
         for sub in chrome.subviews {
             if String(describing: type(of: sub)).hasPrefix("LK") { continue }
             if let blur = sub as? UIVisualEffectView {
-                saveViewStateIfNeeded(blur)
-                blur.alpha = 0
+                if blur.alpha > 0.01 {
+                    saveViewStateIfNeeded(blur)
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    blur.alpha = 0
+                    CATransaction.commit()
+                }
                 continue
             }
             if let img = sub as? UIImageView,
                img.bounds.width >= chrome.bounds.width * 0.72 && img.bounds.height >= chrome.bounds.height * 0.55 {
-                saveViewStateIfNeeded(img)
-                img.alpha = 0
+                if img.alpha > 0.01 {
+                    saveViewStateIfNeeded(img)
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    img.alpha = 0
+                    CATransaction.commit()
+                }
                 continue
             }
             if let label = sub as? UILabel {
@@ -984,8 +994,11 @@ public final class LKMessagesCanvasManager {
                 )
                 modifiedLayers.add(sub)
             }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             sub.opacity = 0.0
             sub.isHidden = true
+            CATransaction.commit()
         }
     }
 
@@ -1060,8 +1073,12 @@ public final class LKMessagesCanvasManager {
                     }
                 }
                 if changed {
-                    label.attributedText = mutable
-                    box.value.lastAppliedAttributedText = mutable
+                    if let cur = label.attributedText, cur.isEqual(to: mutable) {
+                        box.value.lastAppliedAttributedText = mutable
+                    } else {
+                        label.attributedText = mutable
+                        box.value.lastAppliedAttributedText = mutable
+                    }
                     return
                 }
             } else if box.value.lastAppliedAttributedText != nil {
@@ -1072,10 +1089,16 @@ public final class LKMessagesCanvasManager {
 
         guard let original = box.value.originalColor else { return }
         if let next = adaptedColor(from: original, traits: label.traitCollection, forDarkGlass: lastStyle.useDarkInkSurface) {
-            label.textColor = next
-            box.value.lastAppliedColor = next
+            if let cur = label.textColor, colorsRoughlyEqual(cur, next) {
+                box.value.lastAppliedColor = next
+            } else {
+                label.textColor = next
+                box.value.lastAppliedColor = next
+            }
         } else if box.value.lastAppliedColor != nil {
-            label.textColor = original
+            if let cur = label.textColor, !colorsRoughlyEqual(cur, original) {
+                label.textColor = original
+            }
             box.value.lastAppliedColor = nil
         }
     }

@@ -55,6 +55,9 @@ public final class LKHostLifecycleObserver {
 
     public private(set) var isInstalled: Bool = false
     public private(set) var isExcludedOverlayVisible: Bool = false
+    /// When `true`, the dock is mounted on the same Z-layer as the host tab bar so pushed/modal
+    /// panels cover it naturally; skips expensive 0.25s full-window overlay tree scans.
+    public var isSameLayerDockActive: Bool = false
     public private(set) var activeViewController: UIViewController?
     public private(set) var diagnosticSnapshot: LKHostDiagnosticSnapshot = LKHostDiagnosticSnapshot()
 
@@ -122,12 +125,14 @@ public final class LKHostLifecycleObserver {
     private func shieldTick() {
         guard isInstalled else { return }
         var needsInspect = LKHostTabBarSuppressor.shared.reinforceIfNeeded()
-        if let window = activeKeyWindow() {
+        if !isSameLayerDockActive, let window = activeKeyWindow() {
             let overlayNow = detectExcludedOverlay(in: window)
             if overlayNow != isExcludedOverlayVisible {
                 isExcludedOverlayVisible = overlayNow
                 needsInspect = true
             }
+        } else if isSameLayerDockActive && isExcludedOverlayVisible {
+            isExcludedOverlayVisible = false
         }
         if needsInspect {
             scheduleInspection()
@@ -254,7 +259,7 @@ public final class LKHostLifecycleObserver {
         let tabSnapshot = tabBarAdapter.refresh(in: window)
         let leafVC = rawTopVC
         activeViewController = leafVC
-        isExcludedOverlayVisible = detectExcludedOverlay(in: window)
+        isExcludedOverlayVisible = isSameLayerDockActive ? false : detectExcludedOverlay(in: window)
 
         let scope: SceneScope
         let topClassName: String

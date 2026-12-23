@@ -84,23 +84,48 @@ public final class LKBackdropCanvasView: UIView {
     }
 
     public func setCustomPhotoWallpaper(_ image: UIImage?, precomputedZones: ZoneLuminanceSnapshot? = nil) {
+        if currentPhotoImage === image {
+            if let precomputedZones {
+                rawPhotoZones = precomputedZones
+            }
+            return
+        }
         currentPhotoImage = image
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         if let image {
             photoImageView.image = image
-            photoImageView.isHidden = false
+            if photoImageView.isHidden {
+                photoImageView.isHidden = false
+            }
             rawPhotoZones = precomputedZones ?? LKImageDownsampler.sampleLuminanceZones(from: image)
         } else {
             photoImageView.image = nil
-            photoImageView.isHidden = true
+            if !photoImageView.isHidden {
+                photoImageView.isHidden = true
+            }
             rawPhotoZones = nil
         }
+        CATransaction.commit()
     }
 
     public func updateAdjustments(blurStrength: Double, dimmingStrength: Double) {
-        self.blurStrength = min(max(blurStrength, 0.0), 1.0)
-        self.dimmingStrength = min(max(dimmingStrength, 0.0), 0.70)
-        blurEffectView.alpha = CGFloat(self.blurStrength)
-        dimmingOverlayView.backgroundColor = UIColor.black.withAlphaComponent(CGFloat(self.dimmingStrength))
+        let clampedBlur = min(max(blurStrength, 0.0), 1.0)
+        let clampedDim = min(max(dimmingStrength, 0.0), 0.70)
+        let blurChanged = abs(self.blurStrength - clampedBlur) > 0.001
+        let dimChanged = abs(self.dimmingStrength - clampedDim) > 0.001
+        guard blurChanged || dimChanged else { return }
+        self.blurStrength = clampedBlur
+        self.dimmingStrength = clampedDim
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if blurChanged {
+            blurEffectView.alpha = CGFloat(clampedBlur)
+        }
+        if dimChanged {
+            dimmingOverlayView.backgroundColor = UIColor.black.withAlphaComponent(CGFloat(clampedDim))
+        }
+        CATransaction.commit()
     }
 
     /// Synchronizes all backdrop properties in one call (used by live preview cards to mirror the active wallpaper).

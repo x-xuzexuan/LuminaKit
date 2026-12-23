@@ -40,6 +40,8 @@ public final class LKHostCoordinator {
 
     private let dockView = LKLiquidGlassDockView()
     private weak var mountedWindow: UIWindow?
+    private weak var mountedHostContainer: UIView?
+    private var currentDockMountMode: LKDockMountMode = .windowFallback
     private weak var presentedSettingsVC: LuminaSettingsViewController?
     private var configObserverID: UUID?
     private var isStarted = false
@@ -63,6 +65,9 @@ public final class LKHostCoordinator {
 
         wireDockCallbacks()
         wireLifecycleCallbacks()
+        LKHostTabBarSuppressor.shared.onHostDesiredVisibilityChanged = { [weak self] _ in
+            self?.reconcileAll()
+        }
 
         configObserverID = configStore.addObserver { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -311,6 +316,16 @@ public final class LKHostCoordinator {
 
         let isOverlayBlocked = isExcludedScreen || lifecycle.isExcludedOverlayVisible
         let xSkinScope: SceneScope = isOverlayBlocked ? .other : effectiveScope
+        // On root Messages/Profile screens, do not tear down the backdrop solely for transient
+        // non-replacing overlay heuristics that cause visible white/black background flashes.
+        let backdropScope: SceneScope
+        if effectiveScope == .homeFeed && isOverlayBlocked {
+            backdropScope = .other
+        } else if (effectiveScope == .messages || effectiveScope == .profileSelf) && !isExcludedScreen && !isPushedOrModal(leafVC) {
+            backdropScope = effectiveScope
+        } else {
+            backdropScope = effectiveScope
+        }
 
         let resolvedAppearance = resolveAppearance(config: config, window: window)
         let isMessagesCanvasWillRun = LKMessagesCanvasPolicy.shouldActivate(
@@ -326,7 +341,7 @@ public final class LKHostCoordinator {
         )
         let backdropDecision = backdropManager.sync(
             config: config,
-            scope: isOverlayBlocked && effectiveScope == .homeFeed ? .other : effectiveScope,
+            scope: backdropScope,
             targetViewController: leafVC,
             appearance: resolvedAppearance,
             isDynamicVideoPlaying: (effectiveScope == .homeFeed),
@@ -397,12 +412,18 @@ public final class LKHostCoordinator {
             glassDockEnabled: config.glassDockEnabled,
             isHostBarBound: tabSnapshot.mode.isBound
         )
+        let hostBarDesiredVisible = LKHostTabBarSuppressor.shared.hostDesiredVisibility.isVisible
+        let overlayBlocksDock = (currentDockMountMode == .sameLayerAsHostBar)
+            ? isExcludedScreen
+            : (isExcludedScreen || lifecycle.isExcludedOverlayVisible)
         let shouldShowDock = LKDockVisibilityPolicy.shouldShowDock(
             shouldSuppressHostBar: shouldSuppressHostBar,
             scope: scope,
             selectedTab: tabSnapshot.selectedTab,
             isPushedOrModal: isPushedOrModal(leafVC),
-            isExcludedScreen: isExcludedScreen || lifecycle.isExcludedOverlayVisible
+            isExcludedScreen: overlayBlocksDock,
+            mountMode: currentDockMountMode,
+            hostBarDesiredVisible: hostBarDesiredVisible
         )
 
         // Keep the host bar permanently suppressed even while modals/Camera/pushed pages sit above it,
@@ -451,11 +472,47 @@ public final class LKHostCoordinator {
         dockView.setSettingsPillVisible(showPill)
     }
 
-    /// Mounts `dockView` strictly ABOVE the host's root VC window container and strictly BELOW
-    /// any active modal `containerView` / `UITransitionView`.
-    /// Never uses `window.subviews.first` (which in Douyin can be an opaque layer behind the real root
-    /// container, previously burying the dock during the entire open/close animation of `功能`).
+    /// Mounts `dockView` preferentially inside the host tab bar's own layout container
+    /// (e.g. `UILayoutContainerView`) right above `AWENormalModeTabBar` so pushed pages and
+    /// overlay sheets naturally cover it with zero polling delay and swipe-back reveals it
+    /// smoothly at 120Hz. Falls back safely to window-level Z-ordering when no host container fits.
     private func ensureDockMounted(in window: UIWindow, modalVC: UIViewController?) {
+        let hostBar = lifecycle.tabBarAdapter.boundHostBarView
+        let sameLayerTarget = hostBar.flatMap { resolveSameLayerHostContainer(for: $0, in: window) }
+        let nextMode = LKDockHostContainerPlanner.resolveMountMode(
+            hasValidHostContainer: sameLayerTarget != nil,
+            isHostBarInWindow: hostBar?.window === window
+        )
+
+        if nextMode == .sameLayerAsHostBar, let target = sameLayerTarget {
+            let needsAttach = (dockView.superview !== target.container)
+            if needsAttach {
+                dockView.removeFromSuperview()
+                mountedWindow = window
+                mountedHostContainer = target.container
+                target.container.insertSubview(dockView, aboveSubview: target.anchor)
+                NSLayoutConstraint.activate([
+                    dockView.topAnchor.constraint(equalTo: target.container.topAnchor),
+                    dockView.leadingAnchor.constraint(equalTo: target.container.leadingAnchor),
+                    dockView.trailingAnchor.constraint(equalTo: target.container.trailingAnchor),
+                    dockView.bottomAnchor.constraint(equalTo: target.container.bottomAnchor),
+                ])
+            } else if let anchorIdx = target.container.subviews.firstIndex(of: target.anchor),
+                      let dockIdx = target.container.subviews.firstIndex(of: dockView),
+                      dockIdx != anchorIdx + 1 {
+                // Keep dock pinned directly above the host bar so siblings pushed above it stay above.
+                target.container.insertSubview(dockView, aboveSubview: target.anchor)
+            }
+            currentDockMountMode = .sameLayerAsHostBar
+            lifecycle.isSameLayerDockActive = true
+            return
+        }
+
+        // Window-level fallback (e.g. unbound fail-safe, master kill-switch pill, or exotic hierarchy).
+        currentDockMountMode = .windowFallback
+        lifecycle.isSameLayerDockActive = false
+        mountedHostContainer = nil
+
         if mountedWindow !== window || dockView.superview !== window {
             dockView.removeFromSuperview()
             mountedWindow = window
@@ -490,6 +547,28 @@ public final class LKHostCoordinator {
                 window.bringSubviewToFront(dockView)
             }
         }
+    }
+
+    private func resolveSameLayerHostContainer(
+        for hostBar: UIView,
+        in window: UIWindow
+    ) -> (container: UIView, anchor: UIView)? {
+        guard hostBar.window === window else { return nil }
+        var anchor: UIView = hostBar
+        var hops = 0
+        while let parent = anchor.superview, parent !== window, hops < 6 {
+            let allowsGlassLift = !parent.clipsToBounds || parent.bounds.height >= window.bounds.height * 0.90
+            if allowsGlassLift
+                && LKDockHostContainerPlanner.canHostSameLayerDock(
+                    containerSize: parent.bounds.size,
+                    windowSize: window.bounds.size
+                ) {
+                return (parent, anchor)
+            }
+            anchor = parent
+            hops += 1
+        }
+        return nil
     }
 
     private func directWindowChild(containing candidate: UIView?, in window: UIWindow) -> UIView? {

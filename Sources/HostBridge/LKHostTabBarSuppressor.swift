@@ -33,6 +33,51 @@ public enum LKCenterControlFilter {
     }
 }
 
+/// Pure-Swift desired-visibility signal captured from the host tab bar's original setters
+/// before suppression locks it invisible. Lets the floating Liquid Glass dock mirror Douyin's
+/// own show/hide transitions without brittle per-panel blacklists.
+public struct LKHostBarDesiredVisibility: Equatable, Sendable {
+    public var alpha: CGFloat
+    public var hidden: Bool
+
+    public init(alpha: CGFloat, hidden: Bool) {
+        self.alpha = alpha
+        self.hidden = hidden
+    }
+
+    public var isVisible: Bool {
+        !hidden && alpha > 0.02
+    }
+
+    public static let visible = LKHostBarDesiredVisibility(alpha: 1.0, hidden: false)
+}
+
+/// Pure-Swift decision selecting whether to mount the floating dock directly beside the host
+/// tab bar (same Z-layer so pushed/modal sheets naturally cover it and swipe-back reveals it
+/// smoothly) or fall back to window-level mounting.
+public enum LKDockMountMode: Equatable, Sendable {
+    case sameLayerAsHostBar
+    case windowFallback
+}
+
+public enum LKDockHostContainerPlanner {
+    public static func canHostSameLayerDock(
+        containerSize: CGSize,
+        windowSize: CGSize
+    ) -> Bool {
+        guard windowSize.width > 0, windowSize.height > 0 else { return false }
+        return containerSize.width >= windowSize.width * 0.85
+            && containerSize.height >= max(240, windowSize.height * 0.55)
+    }
+
+    public static func resolveMountMode(
+        hasValidHostContainer: Bool,
+        isHostBarInWindow: Bool
+    ) -> LKDockMountMode {
+        (hasValidHostContainer && isHostBarInWindow) ? .sameLayerAsHostBar : .windowFallback
+    }
+}
+
 /// Pure-Swift decision of which values a shielded host bar instance must carry.
 public struct LKShieldTarget: Equatable, Sendable {
     public var alpha: CGFloat
@@ -88,8 +133,11 @@ private final class LKShieldRawState: @unchecked Sendable {
     private var isSuppressing = false
     private var bypassDepth = 0
     private var lastRequestedAlpha: CGFloat = 1.0
+    private var lastRestoreAlpha: CGFloat = 1.0
     private var lastRequestedHidden = false
     private var lastRequestedInteraction = true
+    private var lastNotifiedVisible: Bool?
+    private var onDesiredVisibilityChanged: (@Sendable (Bool) -> Void)?
     private var origIMPs: [UInt: LKClassOrigIMPs] = [:]
 
     private init() {
@@ -117,18 +165,34 @@ private final class LKShieldRawState: @unchecked Sendable {
         os_unfair_lock_unlock(lock)
     }
 
+    func setDesiredVisibilityHandler(_ handler: (@Sendable (Bool) -> Void)?) {
+        os_unfair_lock_lock(lock)
+        onDesiredVisibilityChanged = handler
+        os_unfair_lock_unlock(lock)
+    }
+
     func seedRequested(alpha: CGFloat, hidden: Bool, interaction: Bool) {
         os_unfair_lock_lock(lock)
         lastRequestedAlpha = alpha
+        if alpha > 0.02 {
+            lastRestoreAlpha = alpha
+        }
         lastRequestedHidden = hidden
         lastRequestedInteraction = interaction
+        lastNotifiedVisible = (!hidden && alpha > 0.02)
         os_unfair_lock_unlock(lock)
+    }
+
+    func snapshotDesiredVisibility() -> LKHostBarDesiredVisibility {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        return LKHostBarDesiredVisibility(alpha: lastRequestedAlpha, hidden: lastRequestedHidden)
     }
 
     func snapshotRequested() -> (alpha: CGFloat, hidden: Bool, interaction: Bool) {
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
-        return (lastRequestedAlpha, lastRequestedHidden, lastRequestedInteraction)
+        return (lastRestoreAlpha, lastRequestedHidden, lastRequestedInteraction)
     }
 
     func enterBypass() {
@@ -159,28 +223,53 @@ private final class LKShieldRawState: @unchecked Sendable {
         os_unfair_lock_lock(lock)
         let orig = lookupOrigIMPLocked(for: objPtr)?.setAlpha
         var value = requested
+        var notifyVisible: Bool?
+        var handler: (@Sendable (Bool) -> Void)?
         if isSuppressing && bypassDepth == 0 {
-            if objPtr == boundPtr && requested > 0.02 {
+            if objPtr == boundPtr {
                 lastRequestedAlpha = requested
+                if requested > 0.02 {
+                    lastRestoreAlpha = requested
+                }
+                let nextVisible = (!lastRequestedHidden && lastRequestedAlpha > 0.02)
+                if lastNotifiedVisible != nextVisible {
+                    lastNotifiedVisible = nextVisible
+                    notifyVisible = nextVisible
+                    handler = onDesiredVisibilityChanged
+                }
             }
             value = (objPtr == alignedPtr) ? LKShieldTarget.alignedTouch.alpha : LKShieldTarget.locked.alpha
         }
         os_unfair_lock_unlock(lock)
         orig?(objPtr, sel, value)
+        if let notifyVisible, let handler {
+            handler(notifyVisible)
+        }
     }
 
     func handleSetHidden(_ objPtr: UnsafeRawPointer, _ sel: Selector, _ requested: Bool) {
         os_unfair_lock_lock(lock)
         let orig = lookupOrigIMPLocked(for: objPtr)?.setHidden
         var value = requested
+        var notifyVisible: Bool?
+        var handler: (@Sendable (Bool) -> Void)?
         if isSuppressing && bypassDepth == 0 {
             if objPtr == boundPtr {
                 lastRequestedHidden = requested
+                let nextVisible = (!lastRequestedHidden && lastRequestedAlpha > 0.02)
+                if lastNotifiedVisible != nextVisible {
+                    lastNotifiedVisible = nextVisible
+                    notifyVisible = nextVisible
+                    handler = onDesiredVisibilityChanged
+                }
             }
             value = (objPtr == alignedPtr) ? LKShieldTarget.alignedTouch.hidden : LKShieldTarget.locked.hidden
         }
         os_unfair_lock_unlock(lock)
         orig?(objPtr, sel, value)
+        if let notifyVisible, let handler {
+            handler(notifyVisible)
+        }
     }
 
     func handleSetUserInteractionEnabled(_ objPtr: UnsafeRawPointer, _ sel: Selector, _ requested: Bool) {
@@ -286,13 +375,32 @@ public final class LKHostTabBarSuppressor {
 
     private init() {}
 
+    public var onHostDesiredVisibilityChanged: ((Bool) -> Void)? {
+        didSet {
+            if onHostDesiredVisibilityChanged != nil {
+                LKShieldRawState.shared.setDesiredVisibilityHandler { isVisible in
+                    Task { @MainActor in
+                        LKHostTabBarSuppressor.shared.onHostDesiredVisibilityChanged?(isVisible)
+                    }
+                }
+            } else {
+                LKShieldRawState.shared.setDesiredVisibilityHandler(nil)
+            }
+        }
+    }
+
+    public var hostDesiredVisibility: LKHostBarDesiredVisibility {
+        LKShieldRawState.shared.snapshotDesiredVisibility()
+    }
+
     public var diagnosticSummary: String {
         let extra = additionalBars.allObjects.count
+        let desired = hostDesiredVisibility
         guard let bar = suppressedBar else {
             return "sup=\(isSuppressing ? 1 : 0)(bar=nil,extra=\(extra))"
         }
         let parentName = bar.superview.map { String(describing: type(of: $0)) } ?? "nil"
-        return "sup=\(isSuppressing ? 1 : 0)(cls=\(String(describing: type(of: bar))),a=\(String(format: "%.2f", bar.alpha)),hid=\(bar.isHidden ? 1 : 0),la=\(String(format: "%.2f", bar.layer.opacity)),lhid=\(bar.layer.isHidden ? 1 : 0),extra=\(extra),par=\(parentName))"
+        return "sup=\(isSuppressing ? 1 : 0)(cls=\(String(describing: type(of: bar))),a=\(String(format: "%.2f", bar.alpha)),hid=\(bar.isHidden ? 1 : 0),la=\(String(format: "%.2f", bar.layer.opacity)),lhid=\(bar.layer.isHidden ? 1 : 0),reqA=\(String(format: "%.2f", desired.alpha)),reqH=\(desired.hidden ? 1 : 0),extra=\(extra),par=\(parentName))"
     }
 
     private static func pointer(of view: UIView) -> UnsafeRawPointer {

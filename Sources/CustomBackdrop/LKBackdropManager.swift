@@ -5,6 +5,31 @@ import LKGlassKit
 import UIKit
 #endif
 
+/// Pure-Swift transition policy eliminating 1-frame white/black flashes when handing off
+/// the backdrop canvas between containers inside root tabs (e.g. Messages & Self Profile).
+public enum LKBackdropMountTransitionPolicy: Equatable, Sendable {
+    case keepCurrent
+    case seamlessHandoff
+    case detach
+}
+
+public enum LKBackdropMountPlanner {
+    public static func plan(
+        shouldDisplay: Bool,
+        hasCurrentMount: Bool,
+        isSameHost: Bool,
+        isCandidateDescendantOfCurrent: Bool
+    ) -> LKBackdropMountTransitionPolicy {
+        guard shouldDisplay else {
+            return hasCurrentMount ? .detach : .keepCurrent
+        }
+        if hasCurrentMount && (isSameHost || isCandidateDescendantOfCurrent) {
+            return .keepCurrent
+        }
+        return .seamlessHandoff
+    }
+}
+
 /// Cross-platform pure decision result for CustomBackdrop rendering and adaptive contrast.
 public struct LKResolvedBackdropDecision: Equatable, Sendable {
     public let shouldDisplayBackdrop: Bool
@@ -103,7 +128,7 @@ public final class LKBackdropManager {
         let value: SavedColors
         init(_ value: SavedColors) { self.value = value }
     }
-    private let savedBackgroundColors = NSMapTable<UIView, SavedColorsBox>.weakToStrongObjects()
+    private var savedBackgroundColors = NSMapTable<UIView, SavedColorsBox>.weakToStrongObjects()
     private var clearedContainerViews: [WeakViewBox] = []
 
     public private(set) var currentDecision: LKResolvedBackdropDecision = LKResolvedBackdropDecision(
@@ -156,10 +181,47 @@ public final class LKBackdropManager {
             return decision
         }
 
-        if mountedHostView !== hostRootView {
-            // Avoid 1-frame white flash during container VC handoff inside the same tab.
-            detachAndRestore()
+        // Prevent tearing down and re-mounting the backdrop (which flashes opaque white/black for 1 frame)
+        // when `targetViewController` resolves to the same view or a nested child VC inside the active host.
+        let isSameHost = (mountedHostView === hostRootView)
+        let isDescendantOfCurrent = mountedHostView.map { hostRootView.isDescendant(of: $0) } ?? false
+        let transition = LKBackdropMountPlanner.plan(
+            shouldDisplay: true,
+            hasCurrentMount: mountedHostView != nil,
+            isSameHost: isSameHost,
+            isCandidateDescendantOfCurrent: isDescendantOfCurrent
+        )
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        // Update wallpaper image & adjustments first (with equality guards) so the newly mounted
+        // backdrop never exposes an empty frame during handoff.
+        backdropView.setCustomPhotoWallpaper(image, precomputedZones: rawZones)
+        backdropView.updateAdjustments(
+            blurStrength: decision.blurStrength,
+            dimmingStrength: decision.dimmingStrength
+        )
+
+        switch transition {
+        case .keepCurrent:
+            if let currentHost = mountedHostView, currentHost.subviews.first !== backdropView {
+                currentHost.sendSubviewToBack(backdropView)
+            }
+        case .seamlessHandoff:
+            // Snapshot previous containers to restore AFTER the new host is cleared and backed.
+            let oldContainers = clearedContainerViews
+            let oldSaved = savedBackgroundColors
+            clearedContainerViews = []
+            savedBackgroundColors = NSMapTable<UIView, SavedColorsBox>.weakToStrongObjects()
+
             mountedHostView = hostRootView
+            makeTopLevelScrollContainersTransparent(in: hostRootView)
+            if let navView = targetViewController?.navigationController?.viewIfLoaded,
+               navView !== hostRootView {
+                clearBackgroundSafely(navView)
+            }
+            backdropView.removeFromSuperview()
             hostRootView.insertSubview(backdropView, at: 0)
             NSLayoutConstraint.activate([
                 backdropView.topAnchor.constraint(equalTo: hostRootView.topAnchor),
@@ -167,28 +229,41 @@ public final class LKBackdropManager {
                 backdropView.trailingAnchor.constraint(equalTo: hostRootView.trailingAnchor),
                 backdropView.bottomAnchor.constraint(equalTo: hostRootView.bottomAnchor),
             ])
-        } else if hostRootView.subviews.first !== backdropView {
-            hostRootView.sendSubviewToBack(backdropView)
+
+            for box in oldContainers {
+                guard let view = box.view,
+                      view !== hostRootView,
+                      !hostRootView.isDescendant(of: view),
+                      !view.isDescendant(of: hostRootView),
+                      savedBackgroundColors.object(forKey: view) == nil else {
+                    continue
+                }
+                if let original = oldSaved.object(forKey: view)?.value {
+                    view.backgroundColor = original.viewBackground
+                    view.layer.backgroundColor = original.layerBackground
+                    view.isOpaque = original.isOpaque
+                }
+            }
+        case .detach:
+            detachAndRestore()
         }
-        // Clear opaque wrappers both inside `hostRootView` (depth < 5 to eliminate frame-0 white flash)
-        // AND direct nav container up to window.
-        makeTopLevelScrollContainersTransparent(in: hostRootView)
+
+        // Keep top-level containers transparent on the active host without churn.
+        makeTopLevelScrollContainersTransparent(in: mountedHostView ?? hostRootView)
         if let navView = targetViewController?.navigationController?.viewIfLoaded,
            navView !== hostRootView {
             clearBackgroundSafely(navView)
         }
+        CATransaction.commit()
 
-        backdropView.setCustomPhotoWallpaper(image, precomputedZones: rawZones)
-        backdropView.updateAdjustments(
-            blurStrength: decision.blurStrength,
-            dimmingStrength: decision.dimmingStrength
-        )
         onDecisionUpdated?(decision)
         return decision
     }
 
     /// Immediately removes the custom wallpaper layer and restores every modified host view background.
     public func detachAndRestore() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         backdropView.removeFromSuperview()
         mountedHostView = nil
         for box in clearedContainerViews {
@@ -201,6 +276,7 @@ public final class LKBackdropManager {
         }
         clearedContainerViews.removeAll()
         savedBackgroundColors.removeAllObjects()
+        CATransaction.commit()
     }
 
     /// Makes direct top-level structural wrappers and scroll containers reveal the fixed wallpaper
@@ -236,9 +312,12 @@ public final class LKBackdropManager {
             )
             clearedContainerViews.append(WeakViewBox(view: view))
         }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         view.backgroundColor = .clear
         view.layer.backgroundColor = nil
         view.isOpaque = false
+        CATransaction.commit()
     }
 }
 

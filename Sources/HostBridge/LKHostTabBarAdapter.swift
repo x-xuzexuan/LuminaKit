@@ -174,6 +174,15 @@ public final class LKHostTabBarAdapter {
     public private(set) var snapshot: LKHostTabBarSnapshot = .unbound
     public private(set) var lastActionDiagnostic: String = "无"
 
+    /// Currently bound native host tab bar view (used for same-layer dock mounting).
+    public var boundHostBarView: UIView? {
+        switch snapshot.mode {
+        case .standardUITabBar: return standardTabBarController?.tabBar
+        case .customBottomStrip: return customBarContainer
+        case .unavailable: return nil
+        }
+    }
+
     public init() {}
 
     /// Direct Douyin dispatch never needs coordinate-aligned touch redirection.

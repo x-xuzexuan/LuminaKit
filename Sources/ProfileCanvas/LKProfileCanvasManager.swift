@@ -10,6 +10,7 @@ private final class LKProfileHeaderGlassView: UIView {
     private let glassSurface = LKGlassSurface(shape: .rounded(24), style: .clear)
     private var leadingConstraint: NSLayoutConstraint?
     private var trailingConstraint: NSLayoutConstraint?
+    private var lastAppliedStyle: LKProfileSurfaceStyle?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -63,6 +64,10 @@ private final class LKProfileHeaderGlassView: UIView {
     }
 
     func apply(style: LKProfileSurfaceStyle) {
+        guard lastAppliedStyle != style else { return }
+        lastAppliedStyle = style
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         backgroundColor = .clear
         layer.cornerRadius = CGFloat(style.cornerRadius)
         glassSurface.updateShapeOnly(.rounded(CGFloat(style.cornerRadius)))
@@ -72,6 +77,7 @@ private final class LKProfileHeaderGlassView: UIView {
         )
         layer.borderWidth = CGFloat(style.borderWidth)
         layer.borderColor = UIColor(white: style.borderWhite, alpha: style.borderAlpha).cgColor
+        CATransaction.commit()
     }
 }
 
@@ -397,8 +403,13 @@ public final class LKProfileCanvasManager {
                 let isTopBlur = (view is UIVisualEffectView) && view.subviews.count <= 2 && isDecorative
                 let hasLayerImage = (view.layer.contents != nil && isDecorative && !(view is UILabel) && !(view is UIControl))
                 if isTopBannerImage || isTopBlur || hasLayerImage {
-                    saveViewStateIfNeeded(view)
-                    view.alpha = 0.0
+                    if view.alpha > 0.01 {
+                        saveViewStateIfNeeded(view)
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        view.alpha = 0.0
+                        CATransaction.commit()
+                    }
                     if detectedCover == "none" {
                         detectedCover = "\(String(describing: type(of: view))):\(Int(frameInWin.height))"
                     }
@@ -563,9 +574,12 @@ public final class LKProfileCanvasManager {
             return false
         }
         saveViewStateIfNeeded(view)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         view.backgroundColor = .clear
         view.layer.backgroundColor = nil
         view.isOpaque = false
+        CATransaction.commit()
         return true
     }
 
@@ -620,8 +634,11 @@ public final class LKProfileCanvasManager {
                 )
                 modifiedLayers.add(sub)
             }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             sub.opacity = 0.0
             sub.isHidden = true
+            CATransaction.commit()
             hidAny = true
         }
         return hidAny
@@ -673,14 +690,24 @@ public final class LKProfileCanvasManager {
         if lastStyle.useDarkInkSurface && lum < 0.42 {
             let targetAlpha: CGFloat = lum < 0.12 ? 0.96 : 0.78
             let next = UIColor(white: 1.0, alpha: targetAlpha)
-            label.textColor = next
-            box.value.lastAppliedColor = next
+            if let cur = label.textColor, colorsRoughlyEqual(cur, next) {
+                box.value.lastAppliedColor = next
+            } else {
+                label.textColor = next
+                box.value.lastAppliedColor = next
+            }
         } else if !lastStyle.useDarkInkSurface && lum > 0.65 {
             let next = UIColor(white: 0.08, alpha: lum > 0.85 ? 0.94 : 0.72)
-            label.textColor = next
-            box.value.lastAppliedColor = next
+            if let cur = label.textColor, colorsRoughlyEqual(cur, next) {
+                box.value.lastAppliedColor = next
+            } else {
+                label.textColor = next
+                box.value.lastAppliedColor = next
+            }
         } else if box.value.lastAppliedColor != nil {
-            label.textColor = original
+            if let cur = label.textColor, !colorsRoughlyEqual(cur, original) {
+                label.textColor = original
+            }
             box.value.lastAppliedColor = nil
         }
     }
