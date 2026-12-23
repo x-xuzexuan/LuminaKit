@@ -16,6 +16,10 @@ private final class LKMessagesGroupGlassCardView: UIView {
     private var currentCornerRadius: CGFloat = 24
     private var currentBorderWidth: CGFloat = 0
     private var currentBorderColor: CGColor?
+    private var lastAppliedStyle: LKMessagesSurfaceStyle?
+    private var lastAppliedSeparatorYs: [CGFloat] = []
+    private var lastAppliedShowSeparators: Bool = false
+    private var lastBorderBoundsSize: CGSize = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -53,19 +57,33 @@ private final class LKMessagesGroupGlassCardView: UIView {
     }
 
     func apply(style: LKMessagesSurfaceStyle, localSeparatorYs: [CGFloat], showSeparators: Bool) {
-        let radius = max(20, CGFloat(style.cornerRadius))
-        currentCornerRadius = radius
-        layer.cornerRadius = radius
-        glassSurface.updateShapeOnly(.rounded(radius))
-        // Rich frosted glass slab over custom wallpaper (one continuous optical surface per block).
-        glassSurface.configure(
-            tintColor: UIColor(white: style.fillWhite, alpha: style.fillAlpha),
-            updateTint: true
-        )
+        let styleChanged = (lastAppliedStyle != style)
+        if styleChanged {
+            lastAppliedStyle = style
+            let radius = max(20, CGFloat(style.cornerRadius))
+            currentCornerRadius = radius
+            layer.cornerRadius = radius
+            glassSurface.updateShapeOnly(.rounded(radius))
+            // Only push tint updates when style actually changes -> avoids UIGlassEffect churn & 1-frame white flash.
+            glassSurface.configure(
+                tintColor: UIColor(white: style.fillWhite, alpha: style.fillAlpha),
+                updateTint: true
+            )
+            currentBorderWidth = CGFloat(style.borderWidth)
+            currentBorderColor = UIColor(white: style.borderWhite, alpha: style.borderAlpha).cgColor
+            lastBorderBoundsSize = .zero
+            updateBorderPath()
+        } else if lastBorderBoundsSize != bounds.size {
+            updateBorderPath()
+        }
 
-        currentBorderWidth = CGFloat(style.borderWidth)
-        currentBorderColor = UIColor(white: style.borderWhite, alpha: style.borderAlpha).cgColor
-        updateBorderPath()
+        let sepsChanged = (lastAppliedShowSeparators != showSeparators)
+            || !separatorArraysRoughlyEqual(lastAppliedSeparatorYs, localSeparatorYs)
+        guard styleChanged || sepsChanged || lastBorderBoundsSize != bounds.size else {
+            return
+        }
+        lastAppliedShowSeparators = showSeparators
+        lastAppliedSeparatorYs = localSeparatorYs
 
         let sepCount = showSeparators ? localSeparatorYs.count : 0
         while separatorViews.count < sepCount {
@@ -80,24 +98,42 @@ private final class LKMessagesGroupGlassCardView: UIView {
         for (idx, line) in separatorViews.enumerated() {
             if idx < sepCount {
                 line.isHidden = false
-                line.backgroundColor = sepColor
-                line.frame = CGRect(
+                if line.backgroundColor != sepColor {
+                    line.backgroundColor = sepColor
+                }
+                let nextFrame = CGRect(
                     x: leadingX,
                     y: localSeparatorYs[idx],
                     width: max(0, bounds.width - leadingX - trailingPad),
                     height: 0.5
                 )
-            } else {
+                if line.frame != nextFrame {
+                    line.frame = nextFrame
+                }
+            } else if !line.isHidden {
                 line.isHidden = true
             }
         }
     }
 
+    private func separatorArraysRoughlyEqual(_ a: [CGFloat], _ b: [CGFloat]) -> Bool {
+        guard a.count == b.count else { return false }
+        for i in 0..<a.count where abs(a[i] - b[i]) > 0.5 {
+            return false
+        }
+        return true
+    }
+
     private func updateBorderPath() {
         guard currentBorderWidth > 0, let color = currentBorderColor, bounds.width > 2, bounds.height > 2 else {
             borderLayer.isHidden = true
+            lastBorderBoundsSize = bounds.size
             return
         }
+        if lastBorderBoundsSize == bounds.size && !borderLayer.isHidden {
+            return
+        }
+        lastBorderBoundsSize = bounds.size
         let inset = currentBorderWidth * 0.5
         let rect = bounds.insetBy(dx: inset, dy: inset)
         let r = min(currentCornerRadius, min(rect.width, rect.height) * 0.5)
@@ -709,11 +745,15 @@ public final class LKMessagesCanvasManager {
     }
 
     private func renderGroupGlassCards(in scrollView: UIScrollView, rowFrames: [LKMessagesRowFrame]) {
-        guard lastConfig.messagesCanvas.groupedCardsEnabled, !rowFrames.isEmpty else {
-            for card in groupCardPool {
-                card.isHidden = true
+        guard lastConfig.messagesCanvas.groupedCardsEnabled else {
+            for card in groupCardPool where card.alpha > 0 {
+                card.alpha = 0
             }
             visibleGroupCardCount = 0
+            return
+        }
+        // Ignore transient empty layout frames so UIGlassEffect backdrop cache never drops/white-flashes.
+        guard !rowFrames.isEmpty else {
             return
         }
 
@@ -729,24 +769,33 @@ public final class LKMessagesCanvasManager {
             let card = groupCardPool[idx]
             if idx < spans.count {
                 let span = spans[idx]
-                card.isHidden = false
-                card.frame = CGRect(
+                if card.alpha < 1 {
+                    card.alpha = 1
+                }
+                if card.isHidden {
+                    card.isHidden = false
+                }
+                let targetFrame = CGRect(
                     x: inset,
                     y: span.minY,
                     width: cardWidth,
                     height: max(24, span.maxY - span.minY)
                 )
+                if abs(card.frame.origin.x - targetFrame.origin.x) > 0.5
+                    || abs(card.frame.origin.y - targetFrame.origin.y) > 0.5
+                    || abs(card.frame.size.width - targetFrame.size.width) > 0.5
+                    || abs(card.frame.size.height - targetFrame.size.height) > 0.5 {
+                    card.frame = targetFrame
+                }
                 let localSeps = span.separatorYs.map { $0 - span.minY }
                 card.apply(
                     style: lastStyle,
                     localSeparatorYs: localSeps,
                     showSeparators: lastConfig.messagesCanvas.clearSeparators
                 )
-                if scrollView.subviews.first !== card {
-                    scrollView.sendSubviewToBack(card)
-                }
-            } else {
-                card.isHidden = true
+            } else if card.alpha > 0 {
+                // Fade to alpha=0 instead of isHidden=true to keep UIGlassEffect optical cache warm (0 white flash).
+                card.alpha = 0
             }
         }
         CATransaction.commit()
@@ -756,7 +805,9 @@ public final class LKMessagesCanvasManager {
     private func ensureGroupCardPool(count: Int, mountedIn scrollView: UIScrollView) {
         let needed = min(4, max(0, count))
         while groupCardPool.count < needed {
-            groupCardPool.append(LKMessagesGroupGlassCardView())
+            let card = LKMessagesGroupGlassCardView()
+            card.alpha = 0
+            groupCardPool.append(card)
         }
         if groupCardHostScrollView !== scrollView {
             for card in groupCardPool {
@@ -849,9 +900,13 @@ public final class LKMessagesCanvasManager {
             return false
         }
         saveViewStateIfNeeded(view)
+        // Disable implicit CoreAnimation fade so reused white cells snap straight to clear (0 white flash).
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         view.backgroundColor = .clear
         view.layer.backgroundColor = nil
         view.isOpaque = false
+        CATransaction.commit()
         return true
     }
 

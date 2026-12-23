@@ -190,7 +190,11 @@ public final class LKGlassSurface: UIView {
             needsGeometry = true
         }
         if let isInteractive { self.isInteractiveGlass = isInteractive }
-        if updateTint { self.customTintColor = tintColor }
+        if updateTint {
+            if self.customTintColor != tintColor {
+                self.customTintColor = tintColor
+            }
+        }
         if updateBorder {
             self.customBorderColor = borderColor
             needsGeometry = true
@@ -312,39 +316,43 @@ public final class LKGlassSurface: UIView {
             }
         }
 
-        // Unified zero-stall tint update (identical during 120Hz drag AND at rest/commit -> 0 visual pop or blackout).
+        // Unified zero-stall tint update (skip redundant writes to prevent render-server churn).
+        let targetTintColor: UIColor
         if #available(iOS 26.0, *), tier == .nativeTier1 {
             if let tint = customTintColor {
-                tintOverlayView.backgroundColor = reduceTransparency
+                targetTintColor = reduceTransparency
                     ? tint.withAlphaComponent(min(1.0, tint.cgColor.alpha + 0.28))
                     : tint
             } else if followsGlobalGlassMaterial {
                 let alpha = optics.tier1TintAlpha
-                tintOverlayView.backgroundColor = alpha > 0.004
+                targetTintColor = alpha > 0.004
                     ? (isDark ? UIColor(white: 0.10, alpha: alpha) : UIColor(white: 0.98, alpha: alpha))
                     : .clear
             } else if reduceTransparency {
-                tintOverlayView.backgroundColor = isDark
+                targetTintColor = isDark
                     ? UIColor(white: 0.14, alpha: 0.82)
                     : UIColor(white: 0.96, alpha: 0.86)
             } else {
-                tintOverlayView.backgroundColor = .clear
+                targetTintColor = .clear
             }
         } else {
             if let tint = customTintColor {
-                tintOverlayView.backgroundColor = reduceTransparency
+                targetTintColor = reduceTransparency
                     ? tint.withAlphaComponent(min(1.0, tint.cgColor.alpha + 0.25))
                     : tint
             } else if followsGlobalGlassMaterial {
-                tintOverlayView.backgroundColor = isDark
+                targetTintColor = isDark
                     ? UIColor(white: 0.10, alpha: optics.tier2TintAlpha)
                     : UIColor(white: 0.97, alpha: optics.tier2TintAlpha)
             } else {
                 let defaultAlpha: CGFloat = reduceTransparency ? 0.84 : (effectiveStyleVariant == .clear ? 0.14 : 0.26)
-                tintOverlayView.backgroundColor = isDark
+                targetTintColor = isDark
                     ? UIColor(white: 0.12, alpha: defaultAlpha)
                     : UIColor(white: 0.97, alpha: defaultAlpha)
             }
+        }
+        if tintOverlayView.backgroundColor != targetTintColor {
+            tintOverlayView.backgroundColor = targetTintColor
         }
     }
 }
