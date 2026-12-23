@@ -157,8 +157,8 @@ public final class LKHostLifecycleObserver {
             return true
         }
         // Also inspect overlay views added directly to `window` or root container without child VC registration.
-        func scanViews(_ view: UIView, depth: Int) {
-            guard depth < 9, !view.isHidden, view.alpha > 0.05 else { return }
+        func scanViews(_ view: UIView, depth: Int) -> Bool {
+            guard depth < 9, !view.isHidden, view.alpha > 0.05 else { return false }
             let cls = NSStringFromClass(type(of: view))
             if cls.hasPrefix("LK") { return false }
             if depth >= 1 && LKHostSceneClassifier.isExcludedOverlayClass(cls) {
