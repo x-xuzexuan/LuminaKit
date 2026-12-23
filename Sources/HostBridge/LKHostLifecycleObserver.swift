@@ -46,6 +46,7 @@ public final class LKHostLifecycleObserver {
 
     public var onSceneChanged: ((SceneScope, UIViewController?, UIWindow?, LKHostTabBarSnapshot) -> Void)?
     public var onScrollDirectionChanged: ((Bool) -> Void)?
+    public var dockMountSummaryProvider: (() -> String)?
     public var messagesCanvasSummaryProvider: (() -> String)?
     public var profileCanvasSummaryProvider: (() -> String)?
     public var xTimelineSkinSummaryProvider: (() -> String)?
@@ -295,7 +296,13 @@ public final class LKHostLifecycleObserver {
             isHostHookInstalled: isInstalled,
             hostSDKInfo: hostSDKSummary,
             lastActionDiagnostic: tabBarAdapter.lastActionDiagnostic,
-            feedPresentationSummary: LKHostFeedPresentationController.shared.diagnosticSummary,
+            feedPresentationSummary: {
+                let base = LKHostFeedPresentationController.shared.diagnosticSummary
+                if let extra = dockMountSummaryProvider?(), !extra.isEmpty {
+                    return "\(base) \(extra)"
+                }
+                return base
+            }(),
             messagesCanvasSummary: messagesCanvasSummaryProvider?() ?? "",
             profileCanvasSummary: profileCanvasSummaryProvider?() ?? "",
             xTimelineSkinSummary: xTimelineSkinSummaryProvider?() ?? "",

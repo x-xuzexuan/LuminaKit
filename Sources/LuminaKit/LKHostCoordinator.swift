@@ -42,6 +42,7 @@ public final class LKHostCoordinator {
     private weak var mountedWindow: UIWindow?
     private weak var mountedHostContainer: UIView?
     private var currentDockMountMode: LKDockMountMode = .windowFallback
+    private var dockMountSummary: String = "dock=none"
     private weak var presentedSettingsVC: LuminaSettingsViewController?
     private var configObserverID: UUID?
     private var isStarted = false
@@ -94,6 +95,9 @@ public final class LKHostCoordinator {
         }
 
         let hooked = lifecycle.installIfAllowed()
+        lifecycle.dockMountSummaryProvider = { [weak self] in
+            self?.dockMountSummary ?? ""
+        }
         lifecycle.messagesCanvasSummaryProvider = {
             LKMessagesCanvasManager.shared.diagnosticSummary
         }
@@ -328,11 +332,16 @@ public final class LKHostCoordinator {
         }
 
         let resolvedAppearance = resolveAppearance(config: config, window: window)
-        let isMessagesCanvasWillRun = LKMessagesCanvasPolicy.shouldActivate(
+        let hasMessagesWallpaper = config.masterEnabled
+            && config.backdropMasterEnabled
+            && wallpaperStore.hasWallpaper
+            && config.backdrop.isEnabled(for: .messages)
+        let isMessagesCanvasWillRun = LKMessagesCanvasPolicy.resolveMode(
             masterEnabled: config.masterEnabled,
             messagesCanvasEnabled: config.messagesCanvasEnabled,
+            hasWallpaper: hasMessagesWallpaper,
             scope: effectiveScope
-        )
+        ) != .inactive
         let opaqueBottomLum = detectOpaqueBottomSurfaceLuminance(
             scope: effectiveScope,
             leafVC: leafVC,
@@ -472,16 +481,16 @@ public final class LKHostCoordinator {
         dockView.setSettingsPillVisible(showPill)
     }
 
-    /// Mounts `dockView` preferentially inside the host tab bar's own layout container
-    /// (e.g. `UILayoutContainerView`) right above `AWENormalModeTabBar` so pushed pages and
-    /// overlay sheets naturally cover it with zero polling delay and swipe-back reveals it
-    /// smoothly at 120Hz. Falls back safely to window-level Z-ordering when no host container fits.
+    /// Mounts `dockView` physically INSIDE the root tab page container (strictly inside any
+    /// `UINavigationTransitionView`), so pushed detail screens (Chat Room, Settings, Others' Profile)
+    /// naturally cover it with zero polling delay and interactive swipe-back reveals it cleanly
+    /// only on the left root-tab half of the screen.
     private func ensureDockMounted(in window: UIWindow, modalVC: UIViewController?) {
         let hostBar = lifecycle.tabBarAdapter.boundHostBarView
-        let sameLayerTarget = hostBar.flatMap { resolveSameLayerHostContainer(for: $0, in: window) }
+        let sameLayerTarget = resolveDockRootTabTarget(for: hostBar, in: window)
         let nextMode = LKDockHostContainerPlanner.resolveMountMode(
             hasValidHostContainer: sameLayerTarget != nil,
-            isHostBarInWindow: hostBar?.window === window
+            isHostBarInWindow: hostBar?.window === window || sameLayerTarget?.container.window === window
         )
 
         if nextMode == .sameLayerAsHostBar, let target = sameLayerTarget {
@@ -490,21 +499,29 @@ public final class LKHostCoordinator {
                 dockView.removeFromSuperview()
                 mountedWindow = window
                 mountedHostContainer = target.container
-                target.container.insertSubview(dockView, aboveSubview: target.anchor)
+                if let anchor = target.anchor, anchor.superview === target.container {
+                    target.container.insertSubview(dockView, aboveSubview: anchor)
+                } else {
+                    target.container.addSubview(dockView)
+                }
                 NSLayoutConstraint.activate([
                     dockView.topAnchor.constraint(equalTo: target.container.topAnchor),
                     dockView.leadingAnchor.constraint(equalTo: target.container.leadingAnchor),
                     dockView.trailingAnchor.constraint(equalTo: target.container.trailingAnchor),
                     dockView.bottomAnchor.constraint(equalTo: target.container.bottomAnchor),
                 ])
-            } else if let anchorIdx = target.container.subviews.firstIndex(of: target.anchor),
-                      let dockIdx = target.container.subviews.firstIndex(of: dockView),
-                      dockIdx != anchorIdx + 1 {
-                // Keep dock pinned directly above the host bar so siblings pushed above it stay above.
-                target.container.insertSubview(dockView, aboveSubview: target.anchor)
+            } else if let anchor = target.anchor, anchor.superview === target.container {
+                if let anchorIdx = target.container.subviews.firstIndex(of: anchor),
+                   let dockIdx = target.container.subviews.firstIndex(of: dockView),
+                   dockIdx != anchorIdx + 1 {
+                    target.container.insertSubview(dockView, aboveSubview: anchor)
+                }
+            } else if target.container.subviews.last !== dockView {
+                target.container.bringSubviewToFront(dockView)
             }
             currentDockMountMode = .sameLayerAsHostBar
             lifecycle.isSameLayerDockActive = true
+            dockMountSummary = "dock=rootTab[\(Self.shortSuperviewChain(of: target.container, stoppingAt: window))]"
             return
         }
 
@@ -512,6 +529,7 @@ public final class LKHostCoordinator {
         currentDockMountMode = .windowFallback
         lifecycle.isSameLayerDockActive = false
         mountedHostContainer = nil
+        dockMountSummary = "dock=winFallback"
 
         if mountedWindow !== window || dockView.superview !== window {
             dockView.removeFromSuperview()
@@ -549,26 +567,78 @@ public final class LKHostCoordinator {
         }
     }
 
-    private func resolveSameLayerHostContainer(
-        for hostBar: UIView,
+    private func resolveDockRootTabTarget(
+        for hostBar: UIView?,
         in window: UIWindow
-    ) -> (container: UIView, anchor: UIView)? {
-        guard hostBar.window === window else { return nil }
-        var anchor: UIView = hostBar
-        var hops = 0
-        while let parent = anchor.superview, parent !== window, hops < 6 {
-            let allowsGlassLift = !parent.clipsToBounds || parent.bounds.height >= window.bounds.height * 0.90
-            if allowsGlassLift
-                && LKDockHostContainerPlanner.canHostSameLayerDock(
-                    containerSize: parent.bounds.size,
-                    windowSize: window.bounds.size
-                ) {
-                return (parent, anchor)
+    ) -> (container: UIView, anchor: UIView?)? {
+        // Priority 1: Root tab controller's view itself (never an outer UINavigationController wrapper!).
+        if let rootTabVC = lifecycle.tabBarAdapter.boundRootTabController {
+            let candidateVC: UIViewController
+            if let nav = rootTabVC as? UINavigationController, let first = nav.viewControllers.first {
+                candidateVC = first
+            } else {
+                candidateVC = rootTabVC
             }
-            anchor = parent
-            hops += 1
+            if let v = candidateVC.viewIfLoaded,
+               v.window === window,
+               !Self.hasNavigationTransitionSubview(v),
+               LKDockHostContainerPlanner.canHostSameLayerDock(containerSize: v.bounds.size, windowSize: window.bounds.size) {
+                let anchor: UIView? = (hostBar?.superview === v) ? hostBar : nil
+                return (v, anchor)
+            }
+        }
+
+        // Priority 2: Root navigation controller's bottommost VC (`viewControllers.first`),
+        // guaranteed to sit strictly INSIDE `UINavigationTransitionView`.
+        if let rootNav = window.rootViewController as? UINavigationController,
+           let firstVC = rootNav.viewControllers.first,
+           let v = firstVC.viewIfLoaded,
+           v.window === window,
+           !Self.hasNavigationTransitionSubview(v),
+           LKDockHostContainerPlanner.canHostSameLayerDock(containerSize: v.bounds.size, windowSize: window.bounds.size) {
+            let anchor: UIView? = (hostBar?.superview === v) ? hostBar : nil
+            return (v, anchor)
+        }
+
+        // Priority 3: Walk up from `hostBar`, explicitly skipping outer `UILayoutContainerView`
+        // wrappers that own a `UINavigationTransitionView` (root cause of dock crossing chat swipe-back!).
+        if let hostBar, hostBar.window === window {
+            var anchor: UIView = hostBar
+            var hops = 0
+            while let parent = anchor.superview, parent !== window, hops < 6 {
+                let isOuterNav = LKDockHostContainerPlanner.isOuterNavigationContainer(
+                    hasNavigationTransitionChild: Self.hasNavigationTransitionSubview(parent)
+                )
+                let allowsGlassLift = !parent.clipsToBounds || parent.bounds.height >= window.bounds.height * 0.90
+                if !isOuterNav
+                    && allowsGlassLift
+                    && LKDockHostContainerPlanner.canHostSameLayerDock(
+                        containerSize: parent.bounds.size,
+                        windowSize: window.bounds.size
+                    ) {
+                    return (parent, anchor)
+                }
+                anchor = parent
+                hops += 1
+            }
         }
         return nil
+    }
+
+    private static func hasNavigationTransitionSubview(_ view: UIView) -> Bool {
+        view.subviews.contains { String(describing: type(of: $0)).contains("NavigationTransitionView") }
+    }
+
+    private static func shortSuperviewChain(of view: UIView, stoppingAt window: UIWindow) -> String {
+        var names: [String] = []
+        var cursor: UIView? = view
+        var hops = 0
+        while let cur = cursor, cur !== window, hops < 5 {
+            names.append(String(describing: type(of: cur)))
+            cursor = cur.superview
+            hops += 1
+        }
+        return names.joined(separator: "<")
     }
 
     private func directWindowChild(containing candidate: UIView?, in window: UIWindow) -> UIView? {

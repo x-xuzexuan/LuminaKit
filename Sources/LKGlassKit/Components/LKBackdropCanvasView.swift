@@ -1,23 +1,28 @@
 #if canImport(UIKit)
 import UIKit
+import CoreImage
 import LuminaCore
 
 /// Shared non-intercepting backdrop canvas supporting both user-selected photo wallpapers
-/// and procedural colorful fallback palettes with real-time blur, darkening, and 3-zone luminance.
-/// Reused by the Demo root backdrop, the live scrollable profile preview, and future M2+ 5-page CustomBackdrop.
+/// and procedural colorful fallback palettes with real-time darkening, 3-zone luminance,
+/// and **static pre-blurred** wallpaper rendering (no live full-screen `UIBlurEffect` layer
+/// stacked beneath iOS 27 `UIGlassEffect` surfaces — eliminates render-server flicker).
 @MainActor
 public final class LKBackdropCanvasView: UIView {
     private let baseGradient = CAGradientLayer()
     private let orbLayers: [CAGradientLayer] = (0..<4).map { _ in CAGradientLayer() }
     private let photoImageView = UIImageView()
-    private let blurEffectView = UIVisualEffectView(effect: UIBlurEffect(style: .regular))
     private let dimmingOverlayView = UIView()
+    private static let blurContext = CIContext(options: [.useSoftwareRenderer: false])
 
     public private(set) var currentPhotoImage: UIImage?
     public private(set) var fallbackPalette: LKBackdropFallbackPalette = .darkAurora
     public private(set) var blurStrength: Double = 0.0
     public private(set) var dimmingStrength: Double = 0.0
     private var rawPhotoZones: ZoneLuminanceSnapshot?
+    private weak var cachedSourceImage: UIImage?
+    private var cachedBlurBucket: Int = -1
+    private var cachedBlurredImage: UIImage?
 
     public var hasCustomPhotoWallpaper: Bool {
         currentPhotoImage != nil
@@ -56,17 +61,12 @@ public final class LKBackdropCanvasView: UIView {
         photoImageView.isHidden = true
         addSubview(photoImageView)
 
-        blurEffectView.translatesAutoresizingMaskIntoConstraints = false
-        blurEffectView.alpha = 0.0
-        blurEffectView.isUserInteractionEnabled = false
-        addSubview(blurEffectView)
-
         dimmingOverlayView.translatesAutoresizingMaskIntoConstraints = false
         dimmingOverlayView.backgroundColor = UIColor.black.withAlphaComponent(0.0)
         dimmingOverlayView.isUserInteractionEnabled = false
         addSubview(dimmingOverlayView)
 
-        for v in [photoImageView, blurEffectView, dimmingOverlayView] {
+        for v in [photoImageView, dimmingOverlayView] {
             NSLayoutConstraint.activate([
                 v.topAnchor.constraint(equalTo: topAnchor),
                 v.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -91,10 +91,13 @@ public final class LKBackdropCanvasView: UIView {
             return
         }
         currentPhotoImage = image
+        cachedSourceImage = nil
+        cachedBlurBucket = -1
+        cachedBlurredImage = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let image {
-            photoImageView.image = image
+            applyResolvedPhotoImage(for: blurStrength)
             if photoImageView.isHidden {
                 photoImageView.isHidden = false
             }
@@ -120,12 +123,50 @@ public final class LKBackdropCanvasView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if blurChanged {
-            blurEffectView.alpha = CGFloat(clampedBlur)
+            applyResolvedPhotoImage(for: clampedBlur)
         }
         if dimChanged {
             dimmingOverlayView.backgroundColor = UIColor.black.withAlphaComponent(CGFloat(clampedDim))
         }
         CATransaction.commit()
+    }
+
+    private func applyResolvedPhotoImage(for strength: Double) {
+        guard let source = currentPhotoImage else {
+            photoImageView.image = nil
+            return
+        }
+        let bucket = Int((min(max(strength, 0.0), 1.0) * 20.0).rounded())
+        guard bucket > 0 else {
+            photoImageView.image = source
+            return
+        }
+        if cachedSourceImage === source, cachedBlurBucket == bucket, let cached = cachedBlurredImage {
+            photoImageView.image = cached
+            return
+        }
+        let blurred = Self.makeBlurredImage(from: source, normalizedStrength: Double(bucket) / 20.0) ?? source
+        cachedSourceImage = source
+        cachedBlurBucket = bucket
+        cachedBlurredImage = blurred
+        photoImageView.image = blurred
+    }
+
+    private static func makeBlurredImage(from image: UIImage, normalizedStrength: Double) -> UIImage? {
+        guard let cg = image.cgImage,
+              let filter = CIFilter(name: "CIGaussianBlur") else {
+            return nil
+        }
+        let ciInput = CIImage(cgImage: cg)
+        let extent = ciInput.extent
+        let radius = max(1.0, min(normalizedStrength, 1.0) * 28.0)
+        filter.setValue(ciInput.clampedToExtent(), forKey: kCIInputImageKey)
+        filter.setValue(radius, forKey: kCIInputRadiusKey)
+        guard let output = filter.outputImage?.cropped(to: extent),
+              let outCG = blurContext.createCGImage(output, from: extent) else {
+            return nil
+        }
+        return UIImage(cgImage: outCG, scale: image.scale, orientation: image.imageOrientation)
     }
 
     /// Synchronizes all backdrop properties in one call (used by live preview cards to mirror the active wallpaper).

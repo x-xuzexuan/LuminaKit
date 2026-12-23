@@ -76,6 +76,14 @@ public enum LKDockHostContainerPlanner {
     ) -> LKDockMountMode {
         (hasValidHostContainer && isHostBarInWindow) ? .sameLayerAsHostBar : .windowFallback
     }
+
+    /// Rejects outer navigation containers (`UILayoutContainerView` holding `UINavigationTransitionView`)
+    /// so the dock can never float above pushed detail screens during swipe-back gestures.
+    public static func isOuterNavigationContainer(
+        hasNavigationTransitionChild: Bool
+    ) -> Bool {
+        hasNavigationTransitionChild
+    }
 }
 
 /// Pure-Swift decision of which values a shielded host bar instance must carry.

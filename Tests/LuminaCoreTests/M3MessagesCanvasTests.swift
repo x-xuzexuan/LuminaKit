@@ -18,6 +18,35 @@ final class M3MessagesCanvasTests: XCTestCase {
                 "MessagesCanvas MUST NOT activate on \(scope.rawValue)"
             )
         }
+
+        // M7.8 Option B: wallpaper OFF -> inactive (preserves native white/dark host, zero black flicker).
+        XCTAssertEqual(
+            LKMessagesCanvasPolicy.resolveMode(
+                masterEnabled: true,
+                messagesCanvasEnabled: true,
+                hasWallpaper: false,
+                scope: .messages
+            ),
+            .inactive
+        )
+        XCTAssertEqual(
+            LKMessagesCanvasPolicy.resolveMode(
+                masterEnabled: true,
+                messagesCanvasEnabled: false,
+                hasWallpaper: true,
+                scope: .messages
+            ),
+            .backdropRevealOnly
+        )
+        XCTAssertEqual(
+            LKMessagesCanvasPolicy.resolveMode(
+                masterEnabled: true,
+                messagesCanvasEnabled: true,
+                hasWallpaper: true,
+                scope: .messages
+            ),
+            .fullGroupedCards
+        )
     }
 
     func testCardCornerPositionResolvesSingleTopMiddleBottom() {

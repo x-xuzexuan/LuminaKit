@@ -62,6 +62,27 @@ final class M5ProfileCanvasTests: XCTestCase {
             ),
             .inactive
         )
+        // M7.8: wallpaper OFF strictly deactivates ProfileCanvas so native white/dark host stays intact.
+        XCTAssertEqual(
+            LKProfileCanvasPolicy.resolveMode(
+                masterEnabled: true,
+                profileCanvasEnabled: true,
+                otherProfileGlassEnabled: true,
+                scope: .profileSelf,
+                hasWallpaper: false
+            ),
+            .inactive
+        )
+        XCTAssertEqual(
+            LKProfileCanvasPolicy.resolveMode(
+                masterEnabled: true,
+                profileCanvasEnabled: true,
+                otherProfileGlassEnabled: true,
+                scope: .profileOther,
+                hasWallpaper: false
+            ),
+            .inactive
+        )
         for scope in [SceneScope.homeFeed, .messages, .chatRoom, .other] {
             XCTAssertEqual(
                 LKProfileCanvasPolicy.resolveMode(

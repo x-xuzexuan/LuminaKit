@@ -133,6 +133,8 @@ public final class LKProfileCanvasManager {
     public private(set) var activeMode: LKProfileCanvasMode = .inactive
     private weak var activeVC: UIViewController?
     private weak var activeWindow: UIWindow?
+    private var savedOverrideStyle: UIUserInterfaceStyle?
+    private weak var styledVC: UIViewController?
     private weak var observedScrollView: UIScrollView?
     private var scrollObservation: NSKeyValueObservation?
     private var reconcileTimer: Timer?
@@ -196,7 +198,8 @@ public final class LKProfileCanvasManager {
             masterEnabled: config.masterEnabled,
             profileCanvasEnabled: config.profileCanvasEnabled,
             otherProfileGlassEnabled: config.profileCanvas.otherProfileGlassEnabled,
-            scope: scope
+            scope: scope,
+            hasWallpaper: hasWallpaper
         )
         guard mode != .inactive, let vc = targetViewController, let rootView = vc.viewIfLoaded, let window else {
             if isActive {
@@ -228,6 +231,23 @@ public final class LKProfileCanvasManager {
             hasWallpaper: hasWallpaper,
             reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
         )
+
+        // Sync host UIUserInterfaceStyle immediately so Douyin paints bio (`点击添加介绍`),
+        // `编辑主页`, action icons (`我的订单`...), and tabs (`作品/日常/评价`) in crisp white
+        // on frame 0 over dark wallpapers instead of flashing black and recoloring 0.45s later!
+        if mode == .selfFull && hasWallpaper {
+            let targetStyle: UIUserInterfaceStyle = lastStyle.useDarkInkSurface ? .dark : .light
+            if styledVC !== vc {
+                if let oldVC = styledVC, let saved = savedOverrideStyle {
+                    oldVC.overrideUserInterfaceStyle = saved
+                }
+                styledVC = vc
+                savedOverrideStyle = vc.overrideUserInterfaceStyle
+            }
+            if vc.overrideUserInterfaceStyle != targetStyle {
+                vc.overrideUserInterfaceStyle = targetStyle
+            }
+        }
 
         applyToHierarchy(rootView: rootView, window: window, mode: mode, hasWallpaper: hasWallpaper)
         startReconcileTimerIfNeeded()
@@ -280,6 +300,11 @@ public final class LKProfileCanvasManager {
         clearedViews.removeAllObjects()
         clearedChrome.removeAllObjects()
 
+        if let oldVC = styledVC, let saved = savedOverrideStyle {
+            oldVC.overrideUserInterfaceStyle = saved
+        }
+        styledVC = nil
+        savedOverrideStyle = nil
         activeVC = nil
         activeWindow = nil
         activeMode = .inactive

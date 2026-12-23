@@ -20,9 +20,10 @@ public enum LKProfileCanvasPolicy {
         masterEnabled: Bool,
         profileCanvasEnabled: Bool,
         otherProfileGlassEnabled: Bool,
-        scope: SceneScope
+        scope: SceneScope,
+        hasWallpaper: Bool = true
     ) -> LKProfileCanvasMode {
-        guard masterEnabled, profileCanvasEnabled else {
+        guard masterEnabled, profileCanvasEnabled, hasWallpaper else {
             return .inactive
         }
         switch scope {

@@ -203,15 +203,44 @@ public enum LKMessagesCardCornerPosition: Equatable, Sendable {
     }
 }
 
+/// Operating mode for M3/M7.8 `MessagesCanvas`.
+/// - `.inactive`: No wallpaper (or master off / outside `.messages`) -> 100% native white/dark host.
+/// - `.backdropRevealOnly`: Wallpaper ON, glass cards toggle OFF -> clears opaque row white backgrounds
+///   so wallpaper remains visible without mounting 4 big glass slabs (Option B).
+/// - `.fullGroupedCards`: Wallpaper ON + glass cards toggle ON -> full 4-block Liquid Glass layout.
+public enum LKMessagesCanvasMode: String, Equatable, Sendable {
+    case inactive
+    case backdropRevealOnly
+    case fullGroupedCards
+}
+
 /// Pure-Swift gating policy for M3 `MessagesCanvas`.
-/// Strictly activates ONLY on root `.messages` when both master and module switches are enabled.
+/// Strictly activates ONLY on root `.messages` when master is enabled AND a custom wallpaper is active.
 public enum LKMessagesCanvasPolicy {
     public static func shouldActivate(
         masterEnabled: Bool,
         messagesCanvasEnabled: Bool,
-        scope: SceneScope
+        scope: SceneScope,
+        hasWallpaper: Bool = true
     ) -> Bool {
-        masterEnabled && messagesCanvasEnabled && scope == .messages
+        resolveMode(
+            masterEnabled: masterEnabled,
+            messagesCanvasEnabled: messagesCanvasEnabled,
+            hasWallpaper: hasWallpaper,
+            scope: scope
+        ) == .fullGroupedCards
+    }
+
+    public static func resolveMode(
+        masterEnabled: Bool,
+        messagesCanvasEnabled: Bool,
+        hasWallpaper: Bool,
+        scope: SceneScope
+    ) -> LKMessagesCanvasMode {
+        guard masterEnabled, hasWallpaper, scope == .messages else {
+            return .inactive
+        }
+        return messagesCanvasEnabled ? .fullGroupedCards : .backdropRevealOnly
     }
 }
 

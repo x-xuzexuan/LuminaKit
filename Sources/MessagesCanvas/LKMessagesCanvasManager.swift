@@ -218,8 +218,11 @@ public final class LKMessagesCanvasManager {
     }
 
     public private(set) var isActive = false
+    public private(set) var activeMode: LKMessagesCanvasMode = .inactive
     private weak var activeVC: UIViewController?
     private weak var activeWindow: UIWindow?
+    private var savedOverrideStyle: UIUserInterfaceStyle?
+    private weak var styledVC: UIViewController?
     private weak var observedScrollView: UIScrollView?
     private weak var groupCardHostScrollView: UIScrollView?
     private var scrollObservation: NSKeyValueObservation?
@@ -272,7 +275,7 @@ public final class LKMessagesCanvasManager {
 
     public var diagnosticSummary: String {
         let vcName = activeVC.map { String(describing: type(of: $0)) } ?? "none"
-        return "messages-canvas=\(isActive ? "ON" : "OFF")(vc=\(vcName),lists=\(trackedLists.allObjects.count),cells=\(styledCells.allObjects.count),cleared=\(clearedViews.allObjects.count),cards=\(visibleGroupCardCount),hdr=\(clearedChrome.allObjects.count),blk=\(topOpaqueProbe))"
+        return "messages-canvas=\(isActive ? "ON" : "OFF")(mode=\(activeMode.rawValue),vc=\(vcName),lists=\(trackedLists.allObjects.count),cells=\(styledCells.allObjects.count),cleared=\(clearedViews.allObjects.count),cards=\(visibleGroupCardCount),hdr=\(clearedChrome.allObjects.count),blk=\(topOpaqueProbe))"
     }
 
     /// Synchronizes MessagesCanvas against current host state, scope, appearance, and wallpaper.
@@ -285,12 +288,13 @@ public final class LKMessagesCanvasManager {
         middlePolarity: TextPolarity,
         hasWallpaper: Bool
     ) {
-        let shouldRun = LKMessagesCanvasPolicy.shouldActivate(
+        let mode = LKMessagesCanvasPolicy.resolveMode(
             masterEnabled: config.masterEnabled,
             messagesCanvasEnabled: config.messagesCanvasEnabled,
+            hasWallpaper: hasWallpaper,
             scope: scope
         )
-        guard shouldRun, let vc = targetViewController, let rootView = vc.viewIfLoaded, let window else {
+        guard mode != .inactive, let vc = targetViewController, let rootView = vc.viewIfLoaded, let window else {
             if isActive {
                 restoreAll()
             }
@@ -302,6 +306,7 @@ public final class LKMessagesCanvasManager {
         }
 
         isActive = true
+        activeMode = mode
         activeVC = vc
         activeWindow = window
         lastConfig = config
@@ -316,6 +321,20 @@ public final class LKMessagesCanvasManager {
             hasWallpaper: hasWallpaper,
             reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
         )
+
+        // Drive host UIKit style natively so dark wallpapers emit crisp white ink on frame 0
+        // without waiting 0.45s for manual UILabel recoloring (eliminates black-to-white flashes).
+        let targetStyle: UIUserInterfaceStyle = lastStyle.useDarkInkSurface ? .dark : .light
+        if styledVC !== vc {
+            if let oldVC = styledVC, let saved = savedOverrideStyle {
+                oldVC.overrideUserInterfaceStyle = saved
+            }
+            styledVC = vc
+            savedOverrideStyle = vc.overrideUserInterfaceStyle
+        }
+        if vc.overrideUserInterfaceStyle != targetStyle {
+            vc.overrideUserInterfaceStyle = targetStyle
+        }
 
         applyToHierarchy(rootView: rootView, window: window)
         startReconcileTimerIfNeeded()
@@ -395,6 +414,12 @@ public final class LKMessagesCanvasManager {
         clearedChrome.removeAllObjects()
         topOpaqueProbe = "none"
 
+        if let oldVC = styledVC, let saved = savedOverrideStyle {
+            oldVC.overrideUserInterfaceStyle = saved
+        }
+        styledVC = nil
+        savedOverrideStyle = nil
+        activeMode = .inactive
         activeVC = nil
         activeWindow = nil
         isActive = false
@@ -677,7 +702,7 @@ public final class LKMessagesCanvasManager {
             clearCellBackgroundHierarchy(cell: cell, contentView: cell.contentView)
             styledCells.add(cell)
 
-            if lastConfig.messagesCanvas.groupedCardsEnabled {
+            if activeMode == .fullGroupedCards && lastConfig.messagesCanvas.groupedCardsEnabled {
                 let texts = collectCellTexts(from: cell)
                 let ip = tableView.indexPath(for: cell)
                 let sectionIdx = ip?.section ?? 0
@@ -719,7 +744,7 @@ public final class LKMessagesCanvasManager {
             clearCellBackgroundHierarchy(cell: cell, contentView: cell.contentView)
             styledCells.add(cell)
 
-            if lastConfig.messagesCanvas.groupedCardsEnabled {
+            if activeMode == .fullGroupedCards && lastConfig.messagesCanvas.groupedCardsEnabled {
                 let texts = collectCellTexts(from: cell)
                 // Skip horizontal stories wrapper cell so it doesn't get wrapped in a glass slab.
                 if texts.contains(where: { $0.contains("限时日常") }) {
@@ -745,10 +770,11 @@ public final class LKMessagesCanvasManager {
     }
 
     private func renderGroupGlassCards(in scrollView: UIScrollView, rowFrames: [LKMessagesRowFrame]) {
-        guard lastConfig.messagesCanvas.groupedCardsEnabled else {
-            for card in groupCardPool where card.alpha > 0 {
-                card.alpha = 0
+        guard activeMode == .fullGroupedCards && lastConfig.messagesCanvas.groupedCardsEnabled else {
+            for card in groupCardPool {
+                card.removeFromSuperview()
             }
+            groupCardHostScrollView = nil
             visibleGroupCardCount = 0
             return
         }

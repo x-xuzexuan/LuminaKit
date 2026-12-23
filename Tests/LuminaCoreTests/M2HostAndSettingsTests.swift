@@ -802,5 +802,7 @@ final class M2HostAndSettingsTests: XCTestCase {
             ),
             .keepCurrent
         )
+        XCTAssertTrue(LKDockHostContainerPlanner.isOuterNavigationContainer(hasNavigationTransitionChild: true))
+        XCTAssertFalse(LKDockHostContainerPlanner.isOuterNavigationContainer(hasNavigationTransitionChild: false))
     }
 }

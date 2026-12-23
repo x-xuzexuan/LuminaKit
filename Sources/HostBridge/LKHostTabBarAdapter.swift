@@ -183,6 +183,15 @@ public final class LKHostTabBarAdapter {
         }
     }
 
+    /// Root tab container controller's loaded view (inside `UINavigationTransitionView` when nested
+    /// inside a root `UINavigationController`), so pushed detail screens naturally cover the dock.
+    public var boundRootTabController: UIViewController? {
+        if let vc = aweTabController as? UIViewController {
+            return vc
+        }
+        return standardTabBarController
+    }
+
     public init() {}
 
     /// Direct Douyin dispatch never needs coordinate-aligned touch redirection.
